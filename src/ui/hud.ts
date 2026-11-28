@@ -450,12 +450,15 @@ export class GameHud {
           <div id="touch-stick-zone" class="touch-stick-zone" aria-label="Virtual Movement Stick">
             <div id="touch-stick-base" class="touch-stick-base">
               <div id="touch-stick-knob" class="touch-stick-knob"></div>
-              <span class="touch-stick-sprint-hint">SPRINT</span>
             </div>
           </div>
 
           <button class="touch-btn tb-shield" data-touch-act="shield" tabindex="-1" aria-label="Shield, Parry, and Z-Lock">
             <span>Shield</span>
+          </button>
+
+          <button id="touch-sprint" class="touch-btn tb-sprint" tabindex="-1" aria-label="Sprint (tap to turn on or off)" aria-pressed="false">
+            <span>Sprint</span>
           </button>
 
           <div class="touch-actions" aria-label="Action Buttons">
@@ -808,6 +811,23 @@ export class GameHud {
   private initTouchControls(): void {
     const MAX_RADIUS = 48;
 
+    // Sprint is its own button on the right: tap to start running, tap again (or let go of the stick) to stop.
+    const sprintBtn = this.touchControlsEl.querySelector<HTMLButtonElement>('#touch-sprint')!;
+    let sprintOn = false;
+    const setSprint = (on: boolean) => {
+      if (sprintOn === on) return;
+      sprintOn = on;
+      sprintBtn.classList.toggle('is-on', on);
+      sprintBtn.setAttribute('aria-pressed', String(on));
+      this.touchStickBaseEl.classList.toggle('is-sprinting', on);
+      this.actions.onTouchAction('sprint', on);
+    };
+    sprintBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setSprint(!sprintOn);
+    });
+
     const resetStick = () => {
       this.stickPointerId = null;
       this.touchStickBaseEl.classList.remove('is-live', 'is-sprinting');
@@ -815,6 +835,7 @@ export class GameHud {
       this.touchStickBaseEl.style.top = '';
       this.touchStickKnobEl.style.transform = 'translate3d(0, 0, 0)';
       this.actions.onTouchMove(0, 0, false);
+      setSprint(false);
     };
 
     const updateStick = (clientX: number, clientY: number) => {
@@ -824,11 +845,8 @@ export class GameHud {
       const clamped = Math.min(dist, MAX_RADIUS);
       const nx = dist > 0.001 ? (dx / dist) * (clamped / MAX_RADIUS) : 0;
       const ny = dist > 0.001 ? (dy / dist) * (clamped / MAX_RADIUS) : 0;
-      const sprint = dist >= MAX_RADIUS * 0.9;
-
       this.touchStickKnobEl.style.transform = `translate3d(${(nx * MAX_RADIUS).toFixed(1)}px, ${(ny * MAX_RADIUS).toFixed(1)}px, 0)`;
-      this.touchStickBaseEl.classList.toggle('is-sprinting', sprint);
-      this.actions.onTouchMove(nx, ny, sprint);
+      this.actions.onTouchMove(nx, ny, false);
     };
 
     this.touchStickZoneEl.addEventListener('pointerdown', (e) => {
