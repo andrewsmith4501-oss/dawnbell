@@ -20,7 +20,7 @@ export interface EnemyProjectile {
   mesh: THREE.Mesh;
 }
 
-export type EnemyVariant = 'rat' | 'ratking';
+export type EnemyVariant = 'rat' | 'ratking' | 'knight' | 'captain' | 'wraith' | 'gloom';
 
 export interface EnemySpawnSpec {
   kind: EnemyKind;
@@ -150,11 +150,63 @@ function buildEnemyVisual(
       addVoxelBox(body, 0.34, 0.08, 0.34, gold, 0, 0.7, 0.52);
       for (const [cx, cz] of [[-0.13, -0.13], [0.13, -0.13], [-0.13, 0.13], [0.13, 0.13]]) addVoxelBox(body, 0.07, 0.14, 0.07, gold, cx, 0.8, 0.52 + cz);
     }
+  } else if (variant === 'knight' || variant === 'captain') {
+    // Hollowguard: an empty suit of tower armour with a shield (charges like a beetle)
+    radius = 0.62;
+    height = 1.9;
+    const steel = own(variant === 'captain' ? '#6a6e7a' : '#565c66', { roughness: 0.4, metalness: 0.75 });
+    const dark = own('#2a2e36', { roughness: 0.6, metalness: 0.5 });
+    const moss = mats.getMat('#4a6a3a', { roughness: 0.9 });
+    const glow = mats.getMat('#7af0c8', { emissive: '#3ad8a0', emissiveIntensity: 1.4 });
+    const plume = mats.getMat(variant === 'captain' ? '#c83a3a' : '#3a5a4a', { roughness: 0.8, pattern: 'cloth' });
+    for (const sd of [-1, 1]) {
+      addVoxelBox(body, 0.24, 0.8, 0.28, dark, sd * 0.17, 0.4, 0);
+      addVoxelBox(body, 0.28, 0.16, 0.36, steel, sd * 0.17, 0.08, 0.04);
+    }
+    addVoxelBox(body, 0.66, 0.72, 0.42, steel, 0, 1.15, 0);
+    addVoxelBox(body, 0.7, 0.12, 0.46, dark, 0, 0.82, 0);
+    addVoxelBox(body, 0.3, 0.2, 0.3, moss, 0.18, 1.3, -0.12, false);
+    addVoxelBox(body, 0.44, 0.44, 0.44, steel, 0, 1.72, 0);
+    addVoxelBox(body, 0.36, 0.06, 0.04, glow, 0, 1.74, 0.23, false);
+    addVoxelBox(body, 0.1, 0.34, 0.44, plume, 0, 2.06, -0.04);
+    armL = new THREE.Group();
+    armL.position.set(-0.44, 1.38, 0);
+    addVoxelBox(armL, 0.2, 0.6, 0.24, steel, 0, -0.28, 0);
+    addVoxelBox(armL, 0.12, 0.9, 0.7, own('#4a5a4e', { roughness: 0.5, metalness: 0.6 }), -0.08, -0.4, 0.28);
+    body.add(armL);
+    armR = new THREE.Group();
+    armR.position.set(0.44, 1.38, 0);
+    addVoxelBox(armR, 0.2, 0.6, 0.24, steel, 0, -0.28, 0);
+    addVoxelBox(armR, 0.08, 0.08, 1.2, mats.getMat('#b8bcc4', { metalness: 0.9, roughness: 0.2 }), 0, -0.56, 0.5);
+    body.add(armR);
+    if (variant === 'captain') addVoxelBox(body, 0.8, 0.5, 0.1, plume, 0, 1.1, -0.28);
+  } else if (variant === 'wraith') {
+    // The Bogwraith: a drowned Warden's ghost in tattered robes
+    radius = 0.8;
+    height = 2.2;
+    const robe = own('#3a2a5c', { roughness: 0.9, transparent: true, opacity: 0.82, pattern: 'cloth' });
+    const robe2 = own('#5a4a8a', { roughness: 0.9, transparent: true, opacity: 0.7 });
+    const face = mats.getMat('#d8d0ff', { emissive: '#8a6ad0', emissiveIntensity: 0.6 });
+    const eye = mats.getMat('#ffffff', { emissive: '#c8b8ff', emissiveIntensity: 2.0 });
+    addVoxelBox(body, 1.0, 1.3, 0.8, robe, 0, 1.1, 0);
+    addVoxelBox(body, 0.8, 0.5, 0.64, robe2, 0, 0.3, 0);
+    addVoxelBox(body, 0.5, 0.3, 0.4, robe2, 0, -0.05, 0);
+    addVoxelBox(body, 0.6, 0.6, 0.6, robe, 0, 2.0, -0.05);
+    addVoxelBox(body, 0.4, 0.4, 0.1, face, 0, 1.95, 0.24, false);
+    for (const sd of [-1, 1]) addVoxelBox(body, 0.08, 0.08, 0.04, eye, sd * 0.1, 2.0, 0.3, false);
+    armL = new THREE.Group();
+    armL.position.set(-0.6, 1.6, 0);
+    addVoxelBox(armL, 0.3, 0.9, 0.3, robe2, 0, -0.4, 0.1);
+    body.add(armL);
+    armR = new THREE.Group();
+    armR.position.set(0.6, 1.6, 0);
+    addVoxelBox(armR, 0.3, 0.9, 0.3, robe2, 0, -0.4, 0.1);
+    body.add(armR);
   } else if (kind === 'slime') {
     radius = 0.65;
     height = 0.98;
-    const jelly = own('#44c83a', { roughness: 0.18, transparent: true, opacity: 0.78 });
-    const core = own('#8ef864', { roughness: 0.25, emissive: '#3ca82c', emissiveIntensity: 0.28 });
+    const jelly = own(variant === 'gloom' ? '#5a4a7a' : '#44c83a', { roughness: 0.18, transparent: true, opacity: 0.78 });
+    const core = own(variant === 'gloom' ? '#9a7ad8' : '#8ef864', { roughness: 0.25, emissive: '#3ca82c', emissiveIntensity: 0.28 });
     const cheek = mats.getMat('#ff8694', { roughness: 0.5 });
     const eye = mats.getMat('#182236', { roughness: 0.15 });
     const gloss = mats.getMat('#ffffff', { roughness: 0.08 });
@@ -502,7 +554,7 @@ export class EnemyManager {
     kbX: number,
     kbZ: number,
     cb: EnemyUpdateCallbacks,
-    opts?: { stunDuration?: number; fromStillstoneHit?: boolean; isCrit?: boolean }
+    opts?: { stunDuration?: number; fromStillstoneHit?: boolean; isCrit?: boolean; pierce?: boolean }
   ): boolean {
     if (e.dead || e.state === 'ko') return false;
 
@@ -516,6 +568,16 @@ export class EnemyManager {
       return true;
     }
 
+    if ((e.variant === 'knight' || e.variant === 'captain') && e.state !== 'stunned' && e.state !== 'recover' && !opts?.fromStillstoneHit && !opts?.pierce) {
+      const len = Math.hypot(kbX, kbZ);
+      // knockback points away from Wren, so a hit from the front pushes against the knight's facing
+      if (len > 0.01 && (Math.sin(e.yaw) * kbX + Math.cos(e.yaw) * kbZ) / len < -0.35) {
+        e.armorPings = (e.armorPings ?? 0) + 1;
+        e.hitFlash = 0.05;
+        cb.spawnParticles(e.x + Math.sin(e.yaw) * 0.6, e.y + 1.1, e.z + Math.cos(e.yaw) * 0.6, 0xd8e0ff, 6, 4);
+        return true;
+      }
+    }
     if (e.armored && e.state !== 'stunned') {
       e.armorPings = (e.armorPings ?? 0) + 1;
       e.hitFlash = 0.06;
@@ -706,8 +768,9 @@ export class EnemyManager {
 
       // Per-archetype AI state machine
       if (e.state === 'stunned') {
-        e.body.rotation.z = e.kind === 'beetle' ? Math.PI : Math.sin(e.animTime * 16) * 0.14;
-        e.body.position.y = e.kind === 'beetle' ? 0.95 : 0;
+        const flips = e.kind === 'beetle' && !e.variant;
+        e.body.rotation.z = flips ? Math.PI : Math.sin(e.animTime * 16) * 0.14;
+        e.body.position.y = flips ? 0.95 : 0;
         if (e.stateTimer <= 0) {
           e.state = 'chase';
           e.body.rotation.z = 0;

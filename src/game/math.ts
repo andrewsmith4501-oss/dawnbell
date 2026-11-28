@@ -31,6 +31,9 @@ export const WATER_Y = -0.35;
  * (x beyond POCKET_X). Terrain there is a flat floor at y = 0, so all ground logic just works.
  */
 export const POCKET_X = 600;
+
+/** The Gloaming Fen's sunken tower, its lake, the post islet and the Moonlily pond */
+export const MIREWATCH = { lakeX: -108, lakeZ: -86, towerX: -111.5, towerZ: -87, isletX: -100.5, isletZ: -89.5, pondX: -92, pondZ: -64 };
 export function inPocket(x: number): boolean {
   return x > POCKET_X;
 }
@@ -338,9 +341,20 @@ export function getTerrainHeight(x: number, z: number): number {
   if (fenBlend > 0.001) {
     const bog = 0.55 + (valueNoise2(x * 0.09, z * 0.09) - 0.45) * 1.4;
     h = lerp(h, bog, fenBlend);
+    // Mirewatch Lake: cold, deep bog water around the sunken tower, with Warden post islets
+    const ml = Math.hypot((x - MIREWATCH.lakeX) / 13, (z - MIREWATCH.lakeZ) / 10);
+    if (ml < 1.05) h = lerp(h, -2.4, 1 - smoothstep(0.72, 1.05, ml));
+    const ti = Math.hypot(x - MIREWATCH.towerX, z - MIREWATCH.towerZ);
+    if (ti < 5.6) h = lerp(h, 0.9, 1 - smoothstep(4.2, 5.6, ti));
+    const ia = Math.hypot(x - MIREWATCH.isletX, z - MIREWATCH.isletZ);
+    if (ia < 2.4) h = lerp(h, 0.6, 1 - smoothstep(1.4, 2.4, ia));
+    // The Moonlily pond and its islet
+    const mp = Math.hypot(x - MIREWATCH.pondX, z - MIREWATCH.pondZ);
+    if (mp < 6.2) h = lerp(h, -1.8, 1 - smoothstep(4.2, 6.2, mp));
+    if (mp < 2.2) h = lerp(h, 0.55, 1 - smoothstep(1.2, 2.2, mp));
   }
 
-  // 8. Frostpeak Ridge (White Wolf Mountain-inspired alpine pass in far West)
+  // 8. Frostpeak Ridge (alpine pass in far West)
   const dFrost = Math.hypot((x + 138) * 0.85, (z + 22) * 0.95);
   const frostBlend = 1 - smoothstep(18, 42, dFrost);
   if (frostBlend > 0.001) {

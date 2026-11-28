@@ -126,7 +126,9 @@ export class SagaSystem {
   private cachedRoom: BuiltRoom | null = null;
   private prompts: Array<() => { label: string; act: () => void } | null> = [];
   private lastSafe: { x: number; z: number } | null = null;
-  private grapple: { fx: number; fy: number; fz: number; tx: number; tz: number; t: number; dur: number; line: THREE.Line } | null = null;
+  private grapple: { fx: number; fy: number; fz: number; tx: number; tz: number; ty: number; t: number; dur: number; line: THREE.Line } | null = null;
+  /** Grapple posts out in the open world */
+  readonly worldPosts: Array<{ x: number; z: number; y: number }> = [];
   private grappleCooldown = 0;
   private nextRoomX = POCKET_X + 120;
 
@@ -241,12 +243,12 @@ export class SagaSystem {
   startGrapple(tx: number, tz: number, hookX: number, hookZ: number): void {
     if (this.grapple) return;
     const p = this.host.player();
-    const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(p.x, p.y + 1.2, p.z), new THREE.Vector3(hookX, 1.6, hookZ)]);
+    const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(p.x, p.y + 1.2, p.z), new THREE.Vector3(hookX, getTerrainHeight(hookX, hookZ) + 1.6, hookZ)]);
     const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xd8c080 }));
     line.userData.hook = { x: hookX, z: hookZ };
     this.host.scene.add(line);
     const d = Math.hypot(tx - p.x, tz - p.z);
-    this.grapple = { fx: p.x, fy: p.y, fz: p.z, tx, tz, t: 0, dur: 0.18 + d * 0.045, line };
+    this.grapple = { fx: p.x, fy: p.y, fz: p.z, tx, tz, ty: getTerrainHeight(tx, tz) + 0.05, t: 0, dur: 0.18 + d * 0.045, line };
     this.host.sfx('item');
   }
 
@@ -320,7 +322,7 @@ export class SagaSystem {
       const e = k * k * (3 - 2 * k);
       const x = g.fx + (g.tx - g.fx) * e;
       const z = g.fz + (g.tz - g.fz) * e;
-      const y = g.fy + (0.05 - g.fy) * e + Math.sin(k * Math.PI) * 1.2;
+      const y = g.fy + (g.ty - g.fy) * e + Math.sin(k * Math.PI) * 1.2;
       this.host.movePlayer(x, y, z);
       const pos = g.line.geometry.getAttribute('position') as THREE.BufferAttribute;
       pos.setXYZ(0, x, y + 1.2, z);

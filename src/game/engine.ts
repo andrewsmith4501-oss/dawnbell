@@ -15,6 +15,7 @@ import {
 import { SagaSystem, type SagaChoice, type JournalEntry } from './saga/saga';
 import { setupChapterOne } from './saga/chapter1';
 import { setupChapterTwo } from './saga/chapter2';
+import { setupChapterThree } from './saga/chapter3';
 import { setupChronicle, OPENING, applySkip } from './saga/chronicle';
 import {
   RuneId,
@@ -679,7 +680,7 @@ export class DawnbellEngine {
     if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
     this.scene.add(this.particleMesh);
 
-    // Pre-allocated BotW Shockwave Ring pool (Parry, Jump-Strike Slam, Spin Attack, Explosions)
+    // Pre-allocated Shockwave ring pool (Parry, Jump-Strike Slam, Spin Attack, Explosions)
     const ringGeo = new THREE.RingGeometry(0.72, 1.0, 28);
     ringGeo.rotateX(-Math.PI / 2);
     for (let i = 0; i < 6; i++) {
@@ -878,6 +879,7 @@ export class DawnbellEngine {
     });
     setupChapterOne(this.saga);
     setupChapterTwo(this.saga);
+    setupChapterThree(this.saga);
     setupChronicle(this.saga);
   }
 
@@ -2347,7 +2349,7 @@ export class DawnbellEngine {
 
       this.attackHitSet.add(e.id);
       const kb = this.isSpinning || this.comboStep === 3 ? 12 : 6.5;
-      this.enemies.damageEnemy(e, dmg, (dx / (dist || 1)) * kb, (dz / (dist || 1)) * kb, cb);
+      this.enemies.damageEnemy(e, dmg, (dx / (dist || 1)) * kb, (dz / (dist || 1)) * kb, cb, this.isSpinning ? { pierce: true } : undefined);
       this.audio.playHit(this.isSpinning || this.comboStep === 3);
       this.hitstopTimer = this.isSpinning || this.comboStep === 3 ? 0.055 : 0.032;
       this.trauma = Math.min(1, this.trauma + (this.isSpinning ? 0.35 : 0.16));

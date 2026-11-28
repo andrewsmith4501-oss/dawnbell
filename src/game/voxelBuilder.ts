@@ -1031,7 +1031,7 @@ export function buildBellShrine(
     addVoxelBox(group, 0.58, 0.45, 0.58, runeMat, s * 2.55, 2.3, 2.35, false);
   }
 
-  // Monumental BotW-inspired carved shrine archway behind altar
+  // Monumental carved shrine archway behind altar
   for (const s of [-1, 1]) {
     addVoxelBox(group, 1.15, 5.4, 1.25, stoneD, s * 2.15, 3.3, -1.65);
     addVoxelBox(group, 0.32, 4.3, 1.32, runeMat, s * 2.15, 3.35, -1.65, false);

@@ -118,7 +118,7 @@ const ROOMS: Record<string, RoomDef> = {
   },
 };
 
-function building(
+export function building(
   saga: SagaSystem,
   id: string,
   b: { x: number; z: number; rot: number; w: number; d: number },

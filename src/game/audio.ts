@@ -5,7 +5,7 @@ export class SoundEngine {
   private musicTimer = 2.5;
   private noteIndex = 0;
 
-  // Gentle BotW-inspired D-major / pentatonic exploration motifs (Hz)
+  // Gentle D-major / pentatonic exploration motifs (Hz)
   private readonly motif = [
     587.33, 659.25, 739.99, 880.0, 1174.66, 987.77, 880.0, 739.99,
     587.33, 440.0, 493.88, 587.33, 739.99, 659.25,

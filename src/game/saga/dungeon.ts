@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { addVoxelBox, buildTreasureChest } from '../voxelBuilder';
 import type { SolidCollider } from '../collision';
+import { WATER_Y, getTerrainHeight } from '../math';
 import type { EnemyEntity } from '../enemies';
 import { L, type SagaEnemySpec, type SagaSystem } from './saga';
 import { TILE, WALL_H, type BuiltRoom } from './rooms';
@@ -209,6 +210,37 @@ export function setupGrapple(saga: SagaSystem): void {
         };
       }
     }
+    // Posts out in the world (the Gloaming Fen)
+    if (!room && saga.worldPosts.length) {
+      let best: { x: number; z: number; y: number } | null = null;
+      let bestDot = 0.86;
+      for (const v of saga.worldPosts) {
+        const d = Math.hypot(v.x - p.x, v.z - p.z);
+        if (d < 2.4 || d > 15.5 || Math.abs(v.y - p.y) > 4) continue;
+        const dot = ((v.x - p.x) * fx + (v.z - p.z) * fz) / d;
+        if (dot > bestDot) {
+          bestDot = dot;
+          best = v;
+        }
+      }
+      if (best) {
+        const post = best;
+        return {
+          label: 'Throw the Grapple Claw',
+          act: () => {
+            const base = Math.atan2(p.x - post.x, p.z - post.z);
+            for (const off of [0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8, Math.PI]) {
+              const lx = post.x + Math.sin(base + off) * 1.1;
+              const lz = post.z + Math.cos(base + off) * 1.1;
+              if (getTerrainHeight(lx, lz) > WATER_Y + 0.1) {
+                saga.startGrapple(lx, lz, post.x, post.z);
+                return;
+              }
+            }
+          },
+        };
+      }
+    }
     // Monsters in front
     let target: EnemyEntity | null = null;
     let bestDot = 0.88;
@@ -242,4 +274,18 @@ export function setupGrapple(saga: SagaSystem): void {
 export function smallKey(saga: SagaSystem, pool: string, where: string): void {
   saga.F[pool] = Number(saga.F[pool] || 0) + 1;
   saga.gotItem('Small Key', [L('', `It opens one locked door in ${where}.`)]);
+}
+
+/** A Warden grapple post standing out in the open world. */
+export function addWorldPost(saga: SagaSystem, x: number, z: number): void {
+  const m = saga.host.mats;
+  const y = getTerrainHeight(x, z);
+  const g = new THREE.Group();
+  addVoxelBox(g, 0.42, 2.4, 0.42, m.getMat('#5a3820', { bump: 'wood', pattern: 'wood' }), 0, 0.9, 0);
+  addVoxelBox(g, 0.5, 0.12, 0.5, m.getMat('#3e434c', { roughness: 0.45, metalness: 0.75 }), 0, 1.9, 0);
+  addVoxelBox(g, 0.36, 0.36, 0.08, m.getMat('#d8a640', { metalness: 0.8, roughness: 0.3, emissive: '#5a3a00', emissiveIntensity: 0.4 }), 0, 2.1, 0.22);
+  g.position.set(x, y - 0.3, z);
+  const col: SolidCollider = { id: `wpost_${x}_${z}`, kind: 'box', x, z, minY: y - 2, maxY: y + 2.1, halfX: 0.24, halfZ: 0.24, blocksCamera: false, climbable: false, active: true };
+  saga.addProp(g, () => true, [col]);
+  saga.worldPosts.push({ x, z, y });
 }

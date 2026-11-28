@@ -123,7 +123,7 @@ export function setupChronicle(saga: SagaSystem): void {
       return {
         lines: [
           L('Captain Venn', "Two shards, and the Grapple Claw of the first Wardens. Gallowmark hasn't seen your like in an age."),
-          L('Captain Venn', 'Brother Aldous has been listening to the shards. He says their song points south-west, to the Gloaming Fen.'),
+          L('Captain Venn', 'Brother Aldous has been listening to the shards. He says their song points north-west, to the Gloaming Fen.'),
           L('Captain Venn', "An old Warden watchtower, Mirewatch, sank into that bog the night the Dawnbell shattered. And Morrow's carriage took the fen road at dawn."),
           L('Captain Venn', 'One more thing. Every Warden learns the Whirl. Hold your blade, let the strength gather, then let it fly. No shield can stop it.'),
           L('Pip', "Let's go, Wren!"),
