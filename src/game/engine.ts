@@ -242,6 +242,7 @@ const SAVE_KEY = 'dawnbell_3d_botw_save_v1';
 const _v3A = new THREE.Vector3();
 const _v3B = new THREE.Vector3();
 const _v3C = new THREE.Vector3();
+const _moodA = new THREE.Color();
 const _ray = new THREE.Raycaster();
 _ray.layers.set(COLLISION_PROXY_LAYER);
 const _dummy = new THREE.Object3D();
@@ -884,7 +885,7 @@ export class DawnbellEngine {
   }
 
   private skyDomeMesh: THREE.Object3D | null = null;
-  private applyIndoorAtmosphere(): void {
+  private applyIndoorAtmosphere(dt: number): void {
     if (!this.skyDomeMesh) {
       this.world.group.traverse((o) => {
         const mat = (o as THREE.Mesh).material as THREE.ShaderMaterial | undefined;
@@ -907,6 +908,22 @@ export class DawnbellEngine {
       (this.scene.background as THREE.Color).set(fogHex);
       this.sunLight.intensity = Math.min(this.sunLight.intensity, 1.05);
       this.hemiLight.intensity = Math.min(this.hemiLight.intensity, 0.62);
+    } else {
+      // Regional moods: the Gloaming Fen is always at dusk, the coast is bright and salty
+      const fen = 1 - THREE.MathUtils.smoothstep(Math.hypot(this.px + 104, this.pz + 80), 26, 50);
+      if (fen > 0.001) {
+        const k = Math.min(1, Math.min(1, dt * 6.5) * fen * 1.4);
+        if (this.scene.fog instanceof THREE.Fog) {
+          this.scene.fog.color.lerp(_moodA.set('#8a6a7e'), k);
+          this.scene.fog.far = THREE.MathUtils.lerp(this.scene.fog.far, 170, k);
+          this.scene.fog.near = THREE.MathUtils.lerp(this.scene.fog.near, 30, k);
+        }
+        this.world.skyUniforms.uHorizon.value.lerp(_moodA.set('#e08a6a'), k);
+        this.world.skyUniforms.uZenith.value.lerp(_moodA.set('#4a3a6e'), k);
+        (this.scene.background as THREE.Color).lerp(_moodA.set('#e08a6a'), k);
+        this.sunLight.color.lerp(_moodA.set('#ffa070'), k);
+        this.hemiLight.color.lerp(_moodA.set('#b88aa0'), k);
+      }
     }
   }
 
@@ -1475,7 +1492,7 @@ export class DawnbellEngine {
 
     // World ambient animations (water ripples, drifting clouds, sunbeams, wind ribbons, shrine crystals, campfires, spire bell)
     this.updateWorldAmbience(realDt);
-    this.applyIndoorAtmosphere();
+    this.applyIndoorAtmosphere(realDt);
 
     if (this.gameState === 'title') {
       this.updateTitleCamera(realDt);
