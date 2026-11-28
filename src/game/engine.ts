@@ -16,6 +16,7 @@ import { SagaSystem, type SagaChoice, type JournalEntry } from './saga/saga';
 import { setupChapterOne } from './saga/chapter1';
 import { setupChapterTwo } from './saga/chapter2';
 import { setupChapterThree } from './saga/chapter3';
+import { setupChapterFour } from './saga/chapter4';
 import { setupChronicle, OPENING, applySkip } from './saga/chronicle';
 import {
   RuneId,
@@ -863,7 +864,10 @@ export class DawnbellEngine {
       },
       enemiesTagged: (tag) => this.enemies.enemies.filter((e) => (tag === '*' || e.tag === tag) && !e.dead && e.state !== 'ko'),
       killEnemy: (e) => {
-        if (this.lastEnemyCb) this.enemies.damageEnemy(e, 99999, 0, 0, this.lastEnemyCb);
+        if (!this.lastEnemyCb || e.dead) return;
+        // scripted kill: ignore shields and armor
+        e.state = 'stunned';
+        this.enemies.damageEnemy(e, 99999, 0, 0, this.lastEnemyCb, { pierce: true });
       },
       stunEnemy: (e, secs) => {
         if (e.dead || e.state === 'ko') return;
@@ -881,6 +885,7 @@ export class DawnbellEngine {
     setupChapterOne(this.saga);
     setupChapterTwo(this.saga);
     setupChapterThree(this.saga);
+    setupChapterFour(this.saga);
     setupChronicle(this.saga);
   }
 
@@ -2114,7 +2119,7 @@ export class DawnbellEngine {
     }
 
     // Water swimming check
-    if (floorY < WATER_Y - 0.55 && this.py <= WATER_Y - 0.35 && !inPocket(this.px)) {
+    if (floorY < WATER_Y - 0.55 && this.py <= WATER_Y - 0.35 && (!inPocket(this.px) || Boolean(this.saga.F.charm))) {
       this.swimming = true;
       this.gliding = false;
       this.grounded = false;

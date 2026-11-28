@@ -20,7 +20,7 @@ export interface EnemyProjectile {
   mesh: THREE.Mesh;
 }
 
-export type EnemyVariant = 'rat' | 'ratking' | 'knight' | 'captain' | 'wraith' | 'gloom';
+export type EnemyVariant = 'rat' | 'ratking' | 'knight' | 'captain' | 'royal' | 'wraith' | 'gloom' | 'crab';
 
 export interface EnemySpawnSpec {
   kind: EnemyKind;
@@ -150,15 +150,34 @@ function buildEnemyVisual(
       addVoxelBox(body, 0.34, 0.08, 0.34, gold, 0, 0.7, 0.52);
       for (const [cx, cz] of [[-0.13, -0.13], [0.13, -0.13], [-0.13, 0.13], [0.13, 0.13]]) addVoxelBox(body, 0.07, 0.14, 0.07, gold, cx, 0.8, 0.52 + cz);
     }
-  } else if (variant === 'knight' || variant === 'captain') {
+  } else if (variant === 'crab') {
+    // Shore crab (charges like a beetle, flips when stunned)
+    radius = 0.75;
+    height = 0.8;
+    const shell = own('#c8583a', { roughness: 0.55 });
+    const shell2 = own('#e0805a', { roughness: 0.55 });
+    const barn = mats.getMat('#d8d0c0', { roughness: 0.9 });
+    const eye = mats.getMat('#1a1a1a', { roughness: 0.2 });
+    addVoxelBox(body, 1.3, 0.42, 1.0, shell, 0, 0.42, 0);
+    addVoxelBox(body, 1.0, 0.16, 0.8, shell2, 0, 0.7, 0);
+    addVoxelBox(body, 0.2, 0.1, 0.2, barn, -0.3, 0.8, -0.2, false);
+    addVoxelBox(body, 0.14, 0.08, 0.14, barn, 0.35, 0.8, 0.1, false);
+    for (const sd of [-1, 1]) {
+      addVoxelBox(body, 0.08, 0.24, 0.08, shell2, sd * 0.18, 0.8, 0.42);
+      addVoxelBox(body, 0.1, 0.1, 0.1, eye, sd * 0.18, 0.95, 0.42, false);
+      addVoxelBox(body, 0.36, 0.3, 0.46, shell, sd * 0.78, 0.4, 0.55);
+      addVoxelBox(body, 0.14, 0.14, 0.3, shell2, sd * 0.86, 0.48, 0.86);
+      for (let i = 0; i < 3; i++) addVoxelBox(body, 0.5, 0.08, 0.08, shell2, sd * 0.78, 0.18, -0.3 + i * 0.25).rotation.z = sd * 0.5;
+    }
+  } else if (variant === 'knight' || variant === 'captain' || variant === 'royal') {
     // Hollowguard: an empty suit of tower armour with a shield (charges like a beetle)
     radius = 0.62;
     height = 1.9;
-    const steel = own(variant === 'captain' ? '#6a6e7a' : '#565c66', { roughness: 0.4, metalness: 0.75 });
+    const steel = own(variant === 'royal' ? '#c8a83a' : variant === 'captain' ? '#6a6e7a' : '#565c66', { roughness: 0.4, metalness: 0.75 });
     const dark = own('#2a2e36', { roughness: 0.6, metalness: 0.5 });
     const moss = mats.getMat('#4a6a3a', { roughness: 0.9 });
     const glow = mats.getMat('#7af0c8', { emissive: '#3ad8a0', emissiveIntensity: 1.4 });
-    const plume = mats.getMat(variant === 'captain' ? '#c83a3a' : '#3a5a4a', { roughness: 0.8, pattern: 'cloth' });
+    const plume = mats.getMat(variant === 'royal' ? '#1f2a5a' : variant === 'captain' ? '#c83a3a' : '#3a5a4a', { roughness: 0.8, pattern: 'cloth' });
     for (const sd of [-1, 1]) {
       addVoxelBox(body, 0.24, 0.8, 0.28, dark, sd * 0.17, 0.4, 0);
       addVoxelBox(body, 0.28, 0.16, 0.36, steel, sd * 0.17, 0.08, 0.04);
@@ -179,7 +198,7 @@ function buildEnemyVisual(
     addVoxelBox(armR, 0.2, 0.6, 0.24, steel, 0, -0.28, 0);
     addVoxelBox(armR, 0.08, 0.08, 1.2, mats.getMat('#b8bcc4', { metalness: 0.9, roughness: 0.2 }), 0, -0.56, 0.5);
     body.add(armR);
-    if (variant === 'captain') addVoxelBox(body, 0.8, 0.5, 0.1, plume, 0, 1.1, -0.28);
+    if (variant === 'captain' || variant === 'royal') addVoxelBox(body, 0.8, 0.5, 0.1, plume, 0, 1.1, -0.28);
   } else if (variant === 'wraith') {
     // The Bogwraith: a drowned Warden's ghost in tattered robes
     radius = 0.8;
@@ -568,7 +587,7 @@ export class EnemyManager {
       return true;
     }
 
-    if ((e.variant === 'knight' || e.variant === 'captain') && e.state !== 'stunned' && e.state !== 'recover' && !opts?.fromStillstoneHit && !opts?.pierce) {
+    if ((e.variant === 'knight' || e.variant === 'captain' || e.variant === 'royal') && e.state !== 'stunned' && e.state !== 'recover' && !opts?.fromStillstoneHit && !opts?.pierce) {
       const len = Math.hypot(kbX, kbZ);
       // knockback points away from Wren, so a hit from the front pushes against the knight's facing
       if (len > 0.01 && (Math.sin(e.yaw) * kbX + Math.cos(e.yaw) * kbZ) / len < -0.35) {
@@ -768,7 +787,7 @@ export class EnemyManager {
 
       // Per-archetype AI state machine
       if (e.state === 'stunned') {
-        const flips = e.kind === 'beetle' && !e.variant;
+        const flips = e.kind === 'beetle' && (!e.variant || e.variant === 'crab');
         e.body.rotation.z = flips ? Math.PI : Math.sin(e.animTime * 16) * 0.14;
         e.body.position.y = flips ? 0.95 : 0;
         if (e.stateTimer <= 0) {

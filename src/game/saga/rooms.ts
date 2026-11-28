@@ -13,7 +13,8 @@ export const WALL_H = 3.4;
   b  bed             A  altar           F  forge (glows)       N  anvil
   R  counter         H  hearth (glows)  P  pew                 p  pillar
   l  lamp post       W  shallow water   C  chest (flagged)     o  ore rock
-  _  bottomless pit  v  grapple post    I  stone pillar        c x  floor markers (chests, crystals)
+  _  bottomless pit  w  deep water (needs the Mariner's Charm)
+   v  grapple post    I  stone pillar        c x  floor markers (chests, crystals)
   a..z (other lower-case, see room.marks) are free floor markers
   D S U E Q Y Z      doors / stairs (see room.doors)
 */
@@ -70,6 +71,8 @@ export interface BuiltRoom {
   gates: Map<string, { colliders: SolidCollider[]; meshes: THREE.Object3D[] }>;
   /** True when (x, z) is over a pit tile */
   isPit: (x: number, z: number) => boolean;
+  /** True when (x, z) is over deep water */
+  isDeep: (x: number, z: number) => boolean;
   /** True when (x, z) is over walkable floor */
   isFloor: (x: number, z: number) => boolean;
 }
@@ -87,6 +90,11 @@ export function buildRoom(
   const h = def.map.length;
   const w = Math.max(...def.map.map((l) => l.length));
   const at = (c: number, r: number) => (r >= 0 && r < h && c >= 0 && c < def.map[r].length ? def.map[r][c] : ' ');
+  // Door letters (N/S/E/W...) are walkable floor, not the props/water those letters mean elsewhere
+  const tc = (c: number, r: number) => {
+    const ch = at(c, r);
+    return def.doors[ch] ? '.' : ch;
+  };
   const tile = (c: number, r: number) => ({ x: ox + (c + 0.5) * TILE, z: oz + (r + 0.5) * TILE });
   const colliders: SolidCollider[] = [];
   const gates: BuiltRoom['gates'] = new Map();
@@ -104,7 +112,7 @@ export function buildRoom(
   const water = mats.getMat('#2a6a9a', { roughness: 0.1, transparent: true, opacity: 0.8 });
 
   const isWall = (ch: string) => ch === '#';
-  const isOpen = (ch: string) => ch !== ' ' && ch !== '#' && ch !== '_';
+  const isOpen = (ch: string) => ch !== ' ' && ch !== '#' && ch !== '_' && ch !== 'w';
   const hasPits = def.map.some((l) => l.includes('_'));
 
   // Dark base under everything so gaps never show the void (deep down when the room has pits).
@@ -128,14 +136,14 @@ export function buildRoom(
   for (let r = 0; r < h; r++) {
     let c = 0;
     while (c < w) {
-      const ch = at(c, r);
+      const ch = tc(c, r);
       if (!isOpen(ch) || ch === 'W') {
         c++;
         continue;
       }
       const alt = ch === ',';
       let c2 = c;
-      while (c2 + 1 < w && isOpen(at(c2 + 1, r)) && at(c2 + 1, r) !== 'W' && (at(c2 + 1, r) === ',') === alt) c2++;
+      while (c2 + 1 < w && isOpen(tc(c2 + 1, r)) && tc(c2 + 1, r) !== 'W' && (tc(c2 + 1, r) === ',') === alt) c2++;
       const n = c2 - c + 1;
       addVoxelBox(group, n * TILE, 0.2, TILE, alt ? floor2Mat : floorMat, ox + (c + n / 2) * TILE, -0.1, oz + (r + 0.5) * TILE, false, true);
       c = c2 + 1;
@@ -183,7 +191,7 @@ export function buildRoom(
   // Props
   for (let r = 0; r < h; r++) {
     for (let c = 0; c < w; c++) {
-      const ch = at(c, r);
+      const ch = tc(c, r);
       const { x, z } = tile(c, r);
       const id = `${c}_${r}`;
       // Facing: towards the nearest open neighbour, for wall-mounted props
@@ -265,6 +273,10 @@ export function buildRoom(
           addVoxelBox(group, 0.34, 0.34, 0.34, glow, x, 2.1, z, false);
           solid(id, x, z, 0.12, 0.12, 2.3);
           break;
+        case 'w':
+          addVoxelBox(group, TILE, 0.2, TILE, mats.getMat('#1a2a34'), x, -1.8, z, false, true);
+          addVoxelBox(group, TILE, 0.04, TILE, water, x, -0.37, z, false, false);
+          break;
         case 'W':
           addVoxelBox(group, TILE, 0.2, TILE, mats.getMat('#22303a'), x, -0.7, z, false, true);
           addVoxelBox(group, TILE, 0.06, TILE, water, x, -0.12, z, false, false);
@@ -330,10 +342,11 @@ export function buildRoom(
 
   const cell = (x: number, z: number) => at(Math.floor((x - ox) / TILE), Math.floor((z - oz) / TILE));
   const isPit = (x: number, z: number) => hasPits && cell(x, z) === '_';
+  const isDeep = (x: number, z: number) => cell(x, z) === 'w';
   const isFloor = (x: number, z: number) => {
     const ch = cell(x, z);
     return isOpen(ch);
   };
 
-  return { def, ox, oz, w, h, group, tile, find, colliders, gates, isPit, isFloor };
+  return { def, ox, oz, w, h, group, tile, find, colliders, gates, isPit, isFloor, isDeep };
 }

@@ -32,6 +32,12 @@ export const WATER_Y = -0.35;
  */
 export const POCKET_X = 600;
 
+/** The Saltmarrow Coast on the east edge of the map */
+export const COAST = { townX: 150, townZ: -8, pierZ: -4, pierEndX: 182, lightX: 178, lightZ: 18, isletX: 182, isletZ: -26 };
+export function coastShoreX(z: number): number {
+  return 165 + Math.sin(z * 0.07) * 3.2 + Math.sin(z * 0.19 + 1) * 1.1;
+}
+
 /** The Gloaming Fen's sunken tower, its lake, the post islet and the Moonlily pond */
 export const MIREWATCH = { lakeX: -108, lakeZ: -86, towerX: -111.5, towerZ: -87, isletX: -100.5, isletZ: -89.5, pondX: -92, pondZ: -64 };
 export function inPocket(x: number): boolean {
@@ -60,6 +66,8 @@ export const LANDMARKS: Landmark[] = [
   { id: 'sunscorch_oasis', name: 'Sunscorch Oasis', kind: 'desert', x: 112, z: 72, radius: 24, accent: '#f4c45c', fastTravel: true },
   { id: 'dwarven_quarry', name: 'Dwarven Ore Quarry', kind: 'quarry', x: 108, z: -28, radius: 20, accent: '#d89252', fastTravel: true },
   { id: 'stone_circle', name: 'Druidic Stone Circle', kind: 'tower', x: -84, z: 6, radius: 14, accent: '#8ef29e' },
+  { id: 'gullhaven', name: 'Port Gullhaven', kind: 'village', x: 150, z: -8, radius: 13, accent: '#62a8d8', fastTravel: true },
+  { id: 'gullrock', name: 'Gullrock Light', kind: 'tower', x: 178, z: 18, radius: 6, accent: '#f0e0a0' },
   { id: 'gloaming_fen', name: 'The Gloaming Fen', kind: 'camp', x: -104, z: -76, radius: 22, accent: '#7e9ed8' },
   { id: 'frostpeak', name: 'Frostpeak Ridge', kind: 'overlook', x: -136, z: -24, radius: 20, accent: '#d8f0ff' },
   { id: 'ashen_wilds', name: 'The Ashen Wilds', kind: 'wilds', x: 32, z: -152, radius: 24, accent: '#ff6642', fastTravel: true },
@@ -354,6 +362,26 @@ export function getTerrainHeight(x: number, z: number): number {
     if (mp < 2.2) h = lerp(h, 0.55, 1 - smoothstep(1.2, 2.2, mp));
   }
 
+  // 7b. The Saltmarrow Coast: beach and open sea along the east edge, Port Gullhaven's pier,
+  // the Gullrock causeway and lighthouse rock, and a swimmer's islet
+  if (x > 128) {
+    const shore = coastShoreX(z);
+    const dx = x - shore;
+    const beach = smoothstep(-22, -8, dx);
+    if (beach > 0.001) h = lerp(h, 0.3 + Math.max(0, -dx) * 0.03, beach);
+    const port = Math.hypot(x - COAST.townX, z - COAST.townZ);
+    if (port < 18) h = lerp(h, 0.9, 1 - smoothstep(11, 18, port));
+    if (dx > -1) h = lerp(h, -2.8, smoothstep(-1, 6, dx));
+    // pier
+    if (z > COAST.pierZ - 1.3 && z < COAST.pierZ + 1.3 && x < COAST.pierEndX && dx > -3) h = Math.max(h, 0.42);
+    // causeway to the light
+    if (z > COAST.lightZ - 1.3 && z < COAST.lightZ + 1.3 && x < COAST.lightX && dx > -3) h = Math.max(h, 0.5);
+    const lr = Math.hypot(x - COAST.lightX, z - COAST.lightZ);
+    if (lr < 7) h = lerp(h, 1.4, 1 - smoothstep(4.6, 7, lr));
+    const il = Math.hypot(x - COAST.isletX, z - COAST.isletZ);
+    if (il < 2.8) h = lerp(h, 0.5, 1 - smoothstep(1.4, 2.8, il));
+  }
+
   // 8. Frostpeak Ridge (alpine pass in far West)
   const dFrost = Math.hypot((x + 138) * 0.85, (z + 22) * 0.95);
   const frostBlend = 1 - smoothstep(18, 42, dFrost);
@@ -420,6 +448,10 @@ export function getBiomeAt(x: number, z: number): BiomeId {
   const h = getTerrainHeight(x, z);
   if (h < WATER_Y + 0.08) return 'lake';
   const warp = (valueNoise2(x * 0.035 + 4, z * 0.035 - 7) - 0.5) * 22;
+  if (x > 128) {
+    if (Math.hypot(x - COAST.townX, z - COAST.townZ) < 12) return 'village';
+    if (x > coastShoreX(z) - 13 || Math.hypot(x - COAST.lightX, z - COAST.lightZ) < 7) return 'shore';
+  }
   if (Math.hypot((x - 114) * 0.85, (z - 72) * 0.9) < 48 + warp * 0.4 || (x > 74 + warp * 0.35 && z > 32 + warp * 0.3)) {
     return 'desert';
   }

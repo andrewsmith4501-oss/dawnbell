@@ -138,7 +138,7 @@ export class SagaSystem {
     setPocketHooks(
       (x, z) => {
         const r = this.cachedRoom && this.inRoom(this.cachedRoom, x, z) ? this.cachedRoom : (this.cachedRoom = this.roomAt(x, z));
-        return r && r.isPit(x, z) ? -14 : 0;
+        return r ? (r.isPit(x, z) ? -14 : r.isDeep(x, z) ? -1.7 : 0) : 0;
       },
       (x, z) => this.roomAt(x, z)?.def.name ?? 'Indoors'
     );
@@ -343,11 +343,15 @@ export class SagaSystem {
     // Pits: remember the last safe floor, and fall back to it
     if (this.currentRoom) {
       const r = this.currentRoom;
-      if (!r.isPit(p.x, p.z) && p.y > -0.3 && r.isFloor(p.x, p.z)) {
+      if (!r.isPit(p.x, p.z) && !r.isDeep(p.x, p.z) && p.y > -0.3 && r.isFloor(p.x, p.z)) {
         // keep a small margin from pit edges
         const m = 0.7;
         if (!r.isPit(p.x + m, p.z) && !r.isPit(p.x - m, p.z) && !r.isPit(p.x, p.z + m) && !r.isPit(p.x, p.z - m))
           this.lastSafe = { x: p.x, z: p.z };
+      }
+      if (r.isDeep(p.x, p.z) && p.y < -0.55 && !this.F.charm && this.lastSafe) {
+        this.host.teleport(this.lastSafe.x, 0.05, this.lastSafe.z, p.yaw);
+        this.host.toast("Too deep to swim! You'd need something to help you, like a seal.", 2.2);
       }
       if (p.y < -4 && this.lastSafe) {
         this.host.teleport(this.lastSafe.x, 0.05, this.lastSafe.z, p.yaw);

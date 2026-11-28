@@ -289,3 +289,103 @@ export function addWorldPost(saga: SagaSystem, x: number, z: number): void {
   saga.addProp(g, () => true, [col]);
   saga.worldPosts.push({ x, z, y });
 }
+
+/** Rune blocks ('k') to push onto golden plates ('q'). Solving sets `flag`. */
+export function addBlockPuzzle(saga: SagaSystem, room: BuiltRoom, flag: string, text: string): void {
+  const F = saga.F;
+  const host = saga.host;
+
+    
+    const m = host.mats;
+    const plates = room.find('q');
+    const plateMeshes = plates.map((p) => {
+      const mesh = addVoxelBox(saga.group, TILE * 0.8, 0.08, TILE * 0.8, m.getMat('#d8a640', { metalness: 0.8, roughness: 0.3 }), p.x, 0.04, p.z, false, true);
+      return mesh;
+    });
+    void plateMeshes;
+    const startPos = room.find('k').map((t) => ({ c: t.c, r: t.r }));
+    const blockMat = m.getMat('#5a6a62', { bump: 'stone', pattern: 'stone' });
+    const runeMat = m.getMat('#7af0c8', { emissive: '#3ad8a0', emissiveIntensity: 1.0 });
+    const blocks = startPos.map((s, i) => {
+      const g = new THREE.Group();
+      addVoxelBox(g, TILE * 0.92, 1.3, TILE * 0.92, blockMat, 0, 0.65, 0);
+      addVoxelBox(g, 0.5, 0.5, 0.04, runeMat, 0, 0.75, TILE * 0.47, false);
+      addVoxelBox(g, 0.5, 0.5, 0.04, runeMat, 0, 0.75, -TILE * 0.47, false);
+      const t = room.tile(s.c, s.r);
+      g.position.set(t.x, 0, t.z);
+      const col: SolidCollider = { id: `${room.def.id}_block_${i}`, kind: 'box', x: t.x, z: t.z, minY: -1, maxY: 1.3, halfX: TILE * 0.46, halfZ: TILE * 0.46, blocksCamera: false, climbable: true, active: true };
+      saga.addProp(g, () => true, [col]);
+      return { c: s.c, r: s.r, g, col, anim: 0, fx: t.x, fz: t.z };
+    });
+    const solvedPos = () => plates.every((p) => blocks.some((b) => b.c === p.c && b.r === p.r));
+    const place = (b: (typeof blocks)[number]) => {
+      const t = room.tile(b.c, b.r);
+      b.col.x = t.x;
+      b.col.z = t.z;
+    };
+    const reset = () => {
+      if (F[flag]) {
+        plates.forEach((p, i) => {
+          blocks[i].c = p.c;
+          blocks[i].r = p.r;
+        });
+      } else
+        blocks.forEach((b, i) => {
+          b.c = startPos[i].c;
+          b.r = startPos[i].r;
+        });
+      for (const b of blocks) {
+        const t = room.tile(b.c, b.r);
+        b.g.position.set(t.x, 0, t.z);
+        b.anim = 0;
+        place(b);
+      }
+    };
+    reset();
+    saga.onEnterRoom(room.def.id, reset);
+    saga.onUpdate((dt) => {
+      for (const b of blocks) {
+        const t = room.tile(b.c, b.r);
+        b.g.position.x += (t.x - b.g.position.x) * Math.min(1, dt * 12);
+        b.g.position.z += (t.z - b.g.position.z) * Math.min(1, dt * 12);
+      }
+    });
+    const free = (c: number, r: number) => {
+      const ch = room.def.map[r]?.[c];
+      if (!ch || ch === '#' || room.def.doors[ch]) return false;
+      return !blocks.some((b) => b.c === c && b.r === r);
+    };
+    saga.addPrompt(() => {
+      if (saga.currentRoom !== room || F[flag]) return null;
+      const p = host.player();
+      for (const b of blocks) {
+        const t = room.tile(b.c, b.r);
+        const dx = t.x - p.x;
+        const dz = t.z - p.z;
+        if (Math.hypot(dx, dz) > TILE * 1.05) continue;
+        // push direction: the cardinal axis from Wren to the block, if she faces it
+        const along = Math.abs(dx) > Math.abs(dz) ? [Math.sign(dx), 0] : [0, Math.sign(dz)];
+        const facing = Math.sin(p.yaw) * along[0] + Math.cos(p.yaw) * along[1];
+        if (facing < 0.6) continue;
+        const nc = b.c + along[0];
+        const nr = b.r + along[1];
+        if (!free(nc, nr)) continue;
+        return {
+          label: 'Push the block',
+          act: () => {
+            b.c = nc;
+            b.r = nr;
+            place(b);
+            host.sfx('door');
+            if (solvedPos() && !F[flag]) {
+              F[flag] = true;
+              host.sfx('gate');
+              host.toast(text, 2.6);
+              host.save();
+            }
+          },
+        };
+      }
+      return null;
+    });
+  }

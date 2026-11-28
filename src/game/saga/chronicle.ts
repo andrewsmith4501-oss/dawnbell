@@ -44,7 +44,12 @@ export function setupChronicle(saga: SagaSystem): void {
     if (!F.ch3) return 'Report to Captain Venn in the Hall of Wardens';
     if (!F.mw_done) return 'Cross the Gloaming Fen (far north-west, past Highland Lookout) and climb Mirewatch Tower';
     if (!F.ch4) return 'Report to Captain Venn in the Hall of Wardens';
-    if (!F.shard4) return 'Follow the coast road to Port Gullhaven and find out what is in the royal crates';
+    if (!F.coast_seen) return 'Follow the coast road to Port Gullhaven and find out what is in the royal crates';
+    if (!F.gl_open) return 'Ask around Port Gullhaven about the royal crates and the dark lighthouse';
+    if (!F.hobb_free) return 'Cross the causeway and find the missing keeper inside Gullrock Light';
+    if (!F.charm) return 'Find the relic in the Gullrock cistern';
+    if (!F.gl_bk) return 'Swim across the cistern and find the Gull Key';
+    if (!F.shard4) return 'Climb to the lamp room and relight the Gullrock Light';
     return 'Tell Captain Venn about the ship with no lamps';
   };
 
