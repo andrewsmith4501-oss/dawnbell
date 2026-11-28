@@ -9,6 +9,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.getRegistrations().then((regs) => {
     regs.forEach((r) => r.unregister().catch(() => {}));
   }).catch(() => {});
+  if ('caches' in window) caches.keys().then((ks) => ks.forEach((k) => caches.delete(k))).catch(() => {});
 }
 
 const canvasMount = document.getElementById('canvas-mount')!;
