@@ -330,6 +330,25 @@ export function buildRoom(
     }
   }
 
+  // Door tiles sit on the map edge: put an invisible wall just beyond each one,
+  // so Wren can stand in the doorway (which triggers it) but never walk out into the void.
+  for (let r = 0; r < h; r++)
+    for (let c = 0; c < w; c++) {
+      if (!def.doors[at(c, r)]) continue;
+      const dirs: Array<[number, number]> = [
+        [0, -1],
+        [0, 1],
+        [-1, 0],
+        [1, 0],
+      ];
+      for (const [dc, dr] of dirs) {
+        const n = at(c + dc, r + dr);
+        if (n !== ' ') continue; // only the side that faces outside the map
+        const { x, z } = tile(c + dc, r + dr);
+        solid(`edge_${c}_${r}_${dc}_${dr}`, x, z, TILE / 2, TILE / 2, WALL_H + 4);
+      }
+    }
+
   // Ceiling (no shadow so the sun still lights the room like windows do)
   const ceil = addVoxelBox(group, w * TILE, 0.3, h * TILE, mats.getMat('#1a1410', { roughness: 1 }), ox + (w * TILE) / 2, WALL_H + 0.35, oz + (h * TILE) / 2, false, false);
   ceil.visible = false; // camera sits above walls; keep it open so the view is never blocked

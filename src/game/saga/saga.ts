@@ -126,6 +126,8 @@ export class SagaSystem {
   private cachedRoom: BuiltRoom | null = null;
   private prompts: Array<() => { label: string; act: () => void } | null> = [];
   private lastSafe: { x: number; z: number } | null = null;
+  /** Last good spot inside any room, kept even after leaving it (for rescues). */
+  private lastRoomSafe: { room: BuiltRoom; x: number; z: number } | null = null;
   private grapple: { fx: number; fy: number; fz: number; tx: number; tz: number; ty: number; t: number; dur: number; line: THREE.Line } | null = null;
   /** Grapple posts out in the open world */
   readonly worldPosts: Array<{ x: number; z: number; y: number }> = [];
@@ -294,6 +296,7 @@ export class SagaSystem {
     const yaw = Math.atan2(dx, dz);
     this.host.teleport(x, 0.05, z, yaw);
     this.lastSafe = { x, z };
+    this.lastRoomSafe = { room, x, z };
     this.doorCooldown = 0.8;
     this.currentRoom = room;
     this.host.sfx('door');
@@ -313,6 +316,17 @@ export class SagaSystem {
     this.doorCooldown = Math.max(0, this.doorCooldown - dt);
     this.grappleCooldown = Math.max(0, this.grappleCooldown - dt);
     this.currentRoom = p.x > POCKET_X ? this.roomAt(p.x, p.z) : null;
+    // Rescue: somehow outside every room in the indoor space (the dark void). Put Wren back.
+    if (p.x > POCKET_X && !this.currentRoom && !this.grapple) {
+      const back = this.lastRoomSafe;
+      if (back) {
+        this.host.teleport(back.x, 0.05, back.z, p.yaw);
+        this.currentRoom = back.room;
+      } else {
+        this.host.teleport(0, getTerrainHeight(0, 46) + 0.1, 46, 0);
+      }
+      return;
+    }
 
     // Grapple pull
     if (this.grapple) {
@@ -348,6 +362,7 @@ export class SagaSystem {
         const m = 0.7;
         if (!r.isPit(p.x + m, p.z) && !r.isPit(p.x - m, p.z) && !r.isPit(p.x, p.z + m) && !r.isPit(p.x, p.z - m))
           this.lastSafe = { x: p.x, z: p.z };
+        if (r.isFloor(p.x, p.z)) this.lastRoomSafe = { room: r, x: p.x, z: p.z };
       }
       if (r.isDeep(p.x, p.z) && p.y < -0.55 && !this.F.charm && this.lastSafe) {
         this.host.teleport(this.lastSafe.x, 0.05, this.lastSafe.z, p.yaw);
