@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getTerrainHeight, WATER_Y, clamp, dampAngle } from './math';
-import { AttackTokenPool, computeStasisLaunch } from './mechanics';
+import { AttackTokenPool, computeStillstoneLaunch } from './mechanics';
 import { MaterialLibrary, addVoxelBox, createContactShadow } from './voxelBuilder';
 import { resolveCircleOverlapXZ, type SolidCollider } from './collision';
 
@@ -20,10 +20,34 @@ export interface EnemyProjectile {
   mesh: THREE.Mesh;
 }
 
+export type EnemyVariant = 'rat' | 'ratking' | 'knight' | 'captain' | 'royal' | 'wraith' | 'gloom' | 'crab';
+
+export interface EnemySpawnSpec {
+  kind: EnemyKind;
+  x: number;
+  z: number;
+  campId?: string;
+  name?: string;
+  hp?: number;
+  tag?: string;
+  variant?: EnemyVariant;
+  scale?: number;
+  /** Shell blocks sword hits unless stunned */
+  armored?: boolean;
+  boss?: boolean;
+}
+
 export interface EnemyEntity {
   id: string;
   kind: EnemyKind;
   name: string;
+  /** Set for enemies spawned by the saga (story rooms, dungeons) */
+  tag?: string;
+  variant?: EnemyVariant;
+  armored?: boolean;
+  armorPings?: number;
+  /** Show the boss health bar */
+  boss?: boolean;
   campId?: string;
   x: number;
   y: number;
@@ -70,7 +94,8 @@ export interface EnemyUpdateCallbacks {
 
 function buildEnemyVisual(
   mats: MaterialLibrary,
-  kind: EnemyKind
+  kind: EnemyKind,
+  variant?: EnemyVariant
 ): {
   root: THREE.Group;
   body: THREE.Group;
@@ -101,11 +126,106 @@ function buildEnemyVisual(
   let coreMesh: THREE.Mesh | undefined;
   let laserLine: THREE.Mesh | undefined;
 
-  if (kind === 'slime') {
+  if (variant === 'rat' || variant === 'ratking') {
+    // Giant cellar rat (behaves like a slime: hop, lunge, bite)
+    radius = 0.6;
+    height = 0.8;
+    const fur = own(variant === 'ratking' ? '#8a7068' : '#7d6a60', { roughness: 0.9, pattern: 'cloth' });
+    const belly = own('#c8a8a0', { roughness: 0.9 });
+    const pink = mats.getMat('#e8a0a8', { roughness: 0.6 });
+    const eye = mats.getMat('#ff4a3a', { emissive: '#ff2a1a', emissiveIntensity: 0.8 });
+    addVoxelBox(body, 0.62, 0.5, 1.0, fur, 0, 0.36, -0.05);
+    addVoxelBox(body, 0.5, 0.2, 0.8, belly, 0, 0.16, -0.02);
+    addVoxelBox(body, 0.42, 0.38, 0.42, fur, 0, 0.46, 0.55);
+    addVoxelBox(body, 0.18, 0.16, 0.2, pink, 0, 0.4, 0.82);
+    for (const sd of [-1, 1]) {
+      addVoxelBox(body, 0.16, 0.2, 0.06, pink, sd * 0.18, 0.72, 0.5, false);
+      addVoxelBox(body, 0.07, 0.07, 0.04, eye, sd * 0.12, 0.55, 0.76, false);
+      addVoxelBox(body, 0.12, 0.2, 0.14, fur, sd * 0.22, 0.1, 0.32);
+      addVoxelBox(body, 0.12, 0.2, 0.14, fur, sd * 0.22, 0.1, -0.4);
+    }
+    addVoxelBox(body, 0.08, 0.08, 0.8, pink, 0, 0.3, -0.92);
+    if (variant === 'ratking') {
+      const gold = mats.getMat('#f0c65a', { metalness: 0.85, roughness: 0.25 });
+      addVoxelBox(body, 0.34, 0.08, 0.34, gold, 0, 0.7, 0.52);
+      for (const [cx, cz] of [[-0.13, -0.13], [0.13, -0.13], [-0.13, 0.13], [0.13, 0.13]]) addVoxelBox(body, 0.07, 0.14, 0.07, gold, cx, 0.8, 0.52 + cz);
+    }
+  } else if (variant === 'crab') {
+    // Shore crab (charges like a beetle, flips when stunned)
+    radius = 0.75;
+    height = 0.8;
+    const shell = own('#c8583a', { roughness: 0.55 });
+    const shell2 = own('#e0805a', { roughness: 0.55 });
+    const barn = mats.getMat('#d8d0c0', { roughness: 0.9 });
+    const eye = mats.getMat('#1a1a1a', { roughness: 0.2 });
+    addVoxelBox(body, 1.3, 0.42, 1.0, shell, 0, 0.42, 0);
+    addVoxelBox(body, 1.0, 0.16, 0.8, shell2, 0, 0.7, 0);
+    addVoxelBox(body, 0.2, 0.1, 0.2, barn, -0.3, 0.8, -0.2, false);
+    addVoxelBox(body, 0.14, 0.08, 0.14, barn, 0.35, 0.8, 0.1, false);
+    for (const sd of [-1, 1]) {
+      addVoxelBox(body, 0.08, 0.24, 0.08, shell2, sd * 0.18, 0.8, 0.42);
+      addVoxelBox(body, 0.1, 0.1, 0.1, eye, sd * 0.18, 0.95, 0.42, false);
+      addVoxelBox(body, 0.36, 0.3, 0.46, shell, sd * 0.78, 0.4, 0.55);
+      addVoxelBox(body, 0.14, 0.14, 0.3, shell2, sd * 0.86, 0.48, 0.86);
+      for (let i = 0; i < 3; i++) addVoxelBox(body, 0.5, 0.08, 0.08, shell2, sd * 0.78, 0.18, -0.3 + i * 0.25).rotation.z = sd * 0.5;
+    }
+  } else if (variant === 'knight' || variant === 'captain' || variant === 'royal') {
+    // Hollowguard: an empty suit of tower armour with a shield (charges like a beetle)
+    radius = 0.62;
+    height = 1.9;
+    const steel = own(variant === 'royal' ? '#c8a83a' : variant === 'captain' ? '#6a6e7a' : '#565c66', { roughness: 0.4, metalness: 0.75 });
+    const dark = own('#2a2e36', { roughness: 0.6, metalness: 0.5 });
+    const moss = mats.getMat('#4a6a3a', { roughness: 0.9 });
+    const glow = mats.getMat('#7af0c8', { emissive: '#3ad8a0', emissiveIntensity: 1.4 });
+    const plume = mats.getMat(variant === 'royal' ? '#1f2a5a' : variant === 'captain' ? '#c83a3a' : '#3a5a4a', { roughness: 0.8, pattern: 'cloth' });
+    for (const sd of [-1, 1]) {
+      addVoxelBox(body, 0.24, 0.8, 0.28, dark, sd * 0.17, 0.4, 0);
+      addVoxelBox(body, 0.28, 0.16, 0.36, steel, sd * 0.17, 0.08, 0.04);
+    }
+    addVoxelBox(body, 0.66, 0.72, 0.42, steel, 0, 1.15, 0);
+    addVoxelBox(body, 0.7, 0.12, 0.46, dark, 0, 0.82, 0);
+    addVoxelBox(body, 0.3, 0.2, 0.3, moss, 0.18, 1.3, -0.12, false);
+    addVoxelBox(body, 0.44, 0.44, 0.44, steel, 0, 1.72, 0);
+    addVoxelBox(body, 0.36, 0.06, 0.04, glow, 0, 1.74, 0.23, false);
+    addVoxelBox(body, 0.1, 0.34, 0.44, plume, 0, 2.06, -0.04);
+    armL = new THREE.Group();
+    armL.position.set(-0.44, 1.38, 0);
+    addVoxelBox(armL, 0.2, 0.6, 0.24, steel, 0, -0.28, 0);
+    addVoxelBox(armL, 0.12, 0.9, 0.7, own('#4a5a4e', { roughness: 0.5, metalness: 0.6 }), -0.08, -0.4, 0.28);
+    body.add(armL);
+    armR = new THREE.Group();
+    armR.position.set(0.44, 1.38, 0);
+    addVoxelBox(armR, 0.2, 0.6, 0.24, steel, 0, -0.28, 0);
+    addVoxelBox(armR, 0.08, 0.08, 1.2, mats.getMat('#b8bcc4', { metalness: 0.9, roughness: 0.2 }), 0, -0.56, 0.5);
+    body.add(armR);
+    if (variant === 'captain' || variant === 'royal') addVoxelBox(body, 0.8, 0.5, 0.1, plume, 0, 1.1, -0.28);
+  } else if (variant === 'wraith') {
+    // The Bogwraith: a drowned Warden's ghost in tattered robes
+    radius = 0.8;
+    height = 2.2;
+    const robe = own('#3a2a5c', { roughness: 0.9, transparent: true, opacity: 0.82, pattern: 'cloth' });
+    const robe2 = own('#5a4a8a', { roughness: 0.9, transparent: true, opacity: 0.7 });
+    const face = mats.getMat('#d8d0ff', { emissive: '#8a6ad0', emissiveIntensity: 0.6 });
+    const eye = mats.getMat('#ffffff', { emissive: '#c8b8ff', emissiveIntensity: 2.0 });
+    addVoxelBox(body, 1.0, 1.3, 0.8, robe, 0, 1.1, 0);
+    addVoxelBox(body, 0.8, 0.5, 0.64, robe2, 0, 0.3, 0);
+    addVoxelBox(body, 0.5, 0.3, 0.4, robe2, 0, -0.05, 0);
+    addVoxelBox(body, 0.6, 0.6, 0.6, robe, 0, 2.0, -0.05);
+    addVoxelBox(body, 0.4, 0.4, 0.1, face, 0, 1.95, 0.24, false);
+    for (const sd of [-1, 1]) addVoxelBox(body, 0.08, 0.08, 0.04, eye, sd * 0.1, 2.0, 0.3, false);
+    armL = new THREE.Group();
+    armL.position.set(-0.6, 1.6, 0);
+    addVoxelBox(armL, 0.3, 0.9, 0.3, robe2, 0, -0.4, 0.1);
+    body.add(armL);
+    armR = new THREE.Group();
+    armR.position.set(0.6, 1.6, 0);
+    addVoxelBox(armR, 0.3, 0.9, 0.3, robe2, 0, -0.4, 0.1);
+    body.add(armR);
+  } else if (kind === 'slime') {
     radius = 0.65;
     height = 0.98;
-    const jelly = own('#44c83a', { roughness: 0.18, transparent: true, opacity: 0.78 });
-    const core = own('#8ef864', { roughness: 0.25, emissive: '#3ca82c', emissiveIntensity: 0.28 });
+    const jelly = own(variant === 'gloom' ? '#5a4a7a' : '#44c83a', { roughness: 0.18, transparent: true, opacity: 0.78 });
+    const core = own(variant === 'gloom' ? '#9a7ad8' : '#8ef864', { roughness: 0.25, emissive: '#3ca82c', emissiveIntensity: 0.28 });
     const cheek = mats.getMat('#ff8694', { roughness: 0.5 });
     const eye = mats.getMat('#182236', { roughness: 0.15 });
     const gloss = mats.getMat('#ffffff', { roughness: 0.08 });
@@ -320,9 +440,21 @@ export class EnemyManager {
       { kind: 'sentinel', x: 2, z: -40 },
     ];
 
-    roster.forEach((spec, idx) => {
+    roster.forEach((spec) => this.spawn(spec));
+  }
+
+  private spawnSerial = 0;
+
+  spawn(spec: EnemySpawnSpec): EnemyEntity {
+    {
+      const idx = this.spawnSerial++;
       const y = Math.max(WATER_Y + 0.1, getTerrainHeight(spec.x, spec.z));
-      const vis = buildEnemyVisual(this.mats, spec.kind);
+      const vis = buildEnemyVisual(this.mats, spec.kind, spec.variant);
+      if (spec.scale && spec.scale !== 1) {
+        vis.root.scale.setScalar(spec.scale);
+        vis.radius *= spec.scale;
+        vis.height *= spec.scale;
+      }
       vis.root.position.set(spec.x, y, spec.z);
       this.group.add(vis.root);
 
@@ -331,20 +463,26 @@ export class EnemyManager {
       this.group.add(shadow);
 
       const maxHp =
-        spec.kind === 'sentinel' ? 220 : spec.kind === 'beetle' ? 76 : spec.kind === 'wisp' ? 52 : 38;
+        spec.hp ?? (spec.kind === 'sentinel' ? 220 : spec.kind === 'beetle' ? 76 : spec.kind === 'wisp' ? 52 : 38);
       const name =
-        spec.kind === 'sentinel'
-          ? 'Iron Sentinel'
+        spec.name ??
+        (spec.kind === 'sentinel'
+          ? 'Mirror Colossus'
           : spec.kind === 'beetle'
             ? 'Horn-Beetle'
             : spec.kind === 'wisp'
               ? 'Bramble Wisp'
-              : 'Meadow Slime';
+              : 'Meadow Slime');
 
-      this.enemies.push({
+      const ent: EnemyEntity = {
         id: `enemy_${idx}`,
         kind: spec.kind,
         name,
+        tag: spec.tag,
+        variant: spec.variant,
+        armored: spec.armored,
+        boss: spec.boss,
+        armorPings: 0,
         campId: spec.campId,
         x: spec.x,
         y,
@@ -379,8 +517,22 @@ export class EnemyManager {
         armR: vis.armR,
         coreMesh: vis.coreMesh,
         flashMats: vis.flashMats,
-      });
-    });
+      };
+      this.enemies.push(ent);
+      return ent;
+    }
+  }
+
+  removeTagged(tag: string): void {
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (e.tag !== tag) continue;
+      this.tokenPool.release(e.id);
+      this.group.remove(e.root);
+      this.group.remove(e.contactShadow);
+      e.flashMats.forEach((m) => m.dispose());
+      this.enemies.splice(i, 1);
+    }
   }
 
   clear(): void {
@@ -408,7 +560,7 @@ export class EnemyManager {
   getActiveBoss(px: number, pz: number): EnemyEntity | null {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      if (e.kind === 'sentinel' && !e.dead && Math.hypot(e.x - px, e.z - pz) < 34) {
+      if ((e.kind === 'sentinel' || e.boss) && !e.dead && Math.hypot(e.x - px, e.z - pz) < 34) {
         return e;
       }
     }
@@ -421,17 +573,34 @@ export class EnemyManager {
     kbX: number,
     kbZ: number,
     cb: EnemyUpdateCallbacks,
-    opts?: { stunDuration?: number; fromStasisHit?: boolean; isCrit?: boolean }
+    opts?: { stunDuration?: number; fromStillstoneHit?: boolean; isCrit?: boolean; pierce?: boolean }
   ): boolean {
     if (e.dead || e.state === 'ko') return false;
 
-    if (e.stasisTimer > 0 && !opts?.fromStasisHit) {
+    if (e.stasisTimer > 0 && !opts?.fromStillstoneHit) {
       e.stasisHits = Math.min(6, e.stasisHits + 1);
       const len = Math.hypot(kbX, kbZ) || 1;
       e.stasisDirX = kbX / len;
       e.stasisDirZ = kbZ / len;
       e.hitFlash = 0.1;
       cb.spawnParticles(e.x, e.y + e.height * 0.5, e.z, 0xffe466, 8, 5);
+      return true;
+    }
+
+    if ((e.variant === 'knight' || e.variant === 'captain' || e.variant === 'royal') && e.state !== 'stunned' && e.state !== 'recover' && !opts?.fromStillstoneHit && !opts?.pierce) {
+      const len = Math.hypot(kbX, kbZ);
+      // knockback points away from Wren, so a hit from the front pushes against the knight's facing
+      if (len > 0.01 && (Math.sin(e.yaw) * kbX + Math.cos(e.yaw) * kbZ) / len < -0.35) {
+        e.armorPings = (e.armorPings ?? 0) + 1;
+        e.hitFlash = 0.05;
+        cb.spawnParticles(e.x + Math.sin(e.yaw) * 0.6, e.y + 1.1, e.z + Math.cos(e.yaw) * 0.6, 0xd8e0ff, 6, 4);
+        return true;
+      }
+    }
+    if (e.armored && e.state !== 'stunned') {
+      e.armorPings = (e.armorPings ?? 0) + 1;
+      e.hitFlash = 0.06;
+      cb.spawnParticles(e.x, e.y + e.height * 0.6, e.z, 0xc8d0dc, 6, 4);
       return true;
     }
 
@@ -555,7 +724,7 @@ export class EnemyManager {
         continue;
       }
 
-      // Stasis freeze state!
+      // Stillstone freeze state!
       if (e.stasisTimer > 0) {
         e.stasisTimer -= simDt;
         const pulse = e.stasisTimer < 1.2 ? Math.sin(e.stasisTimer * 26) * 0.5 + 0.5 : 0.7;
@@ -569,7 +738,7 @@ export class EnemyManager {
             m.emissiveIntensity = 0;
           }
           if (e.stasisHits > 0) {
-            const launch = computeStasisLaunch({
+            const launch = computeStillstoneLaunch({
               hits: e.stasisHits,
               dirX: e.stasisDirX,
               dirZ: e.stasisDirZ,
@@ -577,7 +746,7 @@ export class EnemyManager {
             e.vx += launch.vx;
             e.vy += launch.vy;
             e.vz += launch.vz;
-            this.damageEnemy(e, e.stasisHits * 10, 0, 0, cb, { fromStasisHit: true, stunDuration: 1.8 });
+            this.damageEnemy(e, e.stasisHits * 10, 0, 0, cb, { fromStillstoneHit: true, stunDuration: 1.8 });
           }
         }
         continue;
@@ -618,8 +787,9 @@ export class EnemyManager {
 
       // Per-archetype AI state machine
       if (e.state === 'stunned') {
-        e.body.rotation.z = e.kind === 'beetle' ? Math.PI : Math.sin(e.animTime * 16) * 0.14;
-        e.body.position.y = e.kind === 'beetle' ? 0.95 : 0;
+        const flips = e.kind === 'beetle' && (!e.variant || e.variant === 'crab');
+        e.body.rotation.z = flips ? Math.PI : Math.sin(e.animTime * 16) * 0.14;
+        e.body.position.y = flips ? 0.95 : 0;
         if (e.stateTimer <= 0) {
           e.state = 'chase';
           e.body.rotation.z = 0;

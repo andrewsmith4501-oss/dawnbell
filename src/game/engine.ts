@@ -10,7 +10,14 @@ import {
   getTerrainHeight,
   getTerrainNormal,
   getRegionName,
+  inPocket,
 } from './math';
+import { SagaSystem, type SagaChoice, type JournalEntry } from './saga/saga';
+import { setupChapterOne } from './saga/chapter1';
+import { setupChapterTwo } from './saga/chapter2';
+import { setupChapterThree } from './saga/chapter3';
+import { setupChapterFour } from './saga/chapter4';
+import { setupChronicle, OPENING, applySkip } from './saga/chronicle';
 import {
   RuneId,
   TimeOfDayPreset,
@@ -33,13 +40,13 @@ import {
   createArrow,
   stepArrow,
   computeBombBlast,
-  computeStasisLaunch,
+  computeStillstoneLaunch,
   createInitialInventory,
   cookHeartyMeal,
   consumeHealingItem,
   activateShrine,
   stepShieldSurf,
-  planCryonisPillars,
+  planFrostrisePillars,
   collectWhisperSeed,
   nextTimeOfDay,
 } from './mechanics';
@@ -52,7 +59,7 @@ import {
   buildWrenHero,
   buildPipCompanion,
   buildBombMesh,
-  buildCryonisPillar,
+  buildFrostrisePillar,
   HeroRig,
   PipRig,
 } from './voxelBuilder';
@@ -60,7 +67,7 @@ import {
   buildOpenWorld,
   WorldData,
   SolidCollider,
-  StasisBoulderProp,
+  StillstoneBoulderProp,
   WhisperSecretProp,
   ChimeBellProp,
   DawnBrazierProp,
@@ -99,7 +106,7 @@ import {
   PuzzleState,
   createPuzzleState,
   ringChimeBell,
-  checkStasisSocketLock,
+  checkStillstoneSocketLock,
   igniteDawnBrazier,
   countSolvedPuzzles,
   isPuzzleSolved,
@@ -151,7 +158,7 @@ export interface HudSnapshot {
   mapOpen: boolean;
   mapTab: 'map' | 'journal';
   story: StoryState;
-  chapterRoman: 'I' | 'II' | 'III';
+  chapterRoman: string;
   chapterTitle: string;
   activeObjective: string;
   sideQuests: SideQuestState;
@@ -167,6 +174,10 @@ export interface HudSnapshot {
   totalChests: number;
   dialogue: { speaker: string; text: string } | null;
   dialogueRemaining: number;
+  dialogueChoices: Array<{ label: string; disabled: boolean }> | null;
+  dialogueChoiceIndex: number;
+  sagaJournal: { main: JournalEntry[]; side: JournalEntry[] };
+  indoors: boolean;
 }
 
 export interface PadMenuEvent {
@@ -185,7 +196,7 @@ interface PooledShockwave {
   mat: THREE.MeshBasicMaterial;
 }
 
-interface ActiveCryonis {
+interface ActiveFrostrise {
   id: string;
   x: number;
   baseY: number;
@@ -232,6 +243,7 @@ const SAVE_KEY = 'dawnbell_3d_botw_save_v1';
 const _v3A = new THREE.Vector3();
 const _v3B = new THREE.Vector3();
 const _v3C = new THREE.Vector3();
+const _moodA = new THREE.Color();
 const _ray = new THREE.Raycaster();
 _ray.layers.set(COLLISION_PROXY_LAYER);
 const _dummy = new THREE.Object3D();
@@ -239,6 +251,8 @@ const _zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
 const _colA = new THREE.Color();
 const _colB = new THREE.Color();
 const _colC = new THREE.Color();
+
+import { GraphicsPipeline } from './graphics';
 
 function detectSoftwareGl(): boolean {
   try {
@@ -265,6 +279,7 @@ export class DawnbellEngine {
   private camera!: THREE.PerspectiveCamera;
   private sunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
+  private gfx!: GraphicsPipeline;
   private sunOrb!: THREE.Mesh;
 
   private mats!: MaterialLibrary;
@@ -286,7 +301,7 @@ export class DawnbellEngine {
   // Dynamic gameplay entities
   private arrows: ActiveArrow[] = [];
   private activeBomb: ActiveBomb | null = null;
-  private cryonisPillars: ActiveCryonis[] = [];
+  private cryonisPillars: ActiveFrostrise[] = [];
   private cryonisSeq = 0;
   private galeVisual: THREE.Group | null = null;
   private galeTimer = 0;
@@ -298,6 +313,14 @@ export class DawnbellEngine {
   private mapTab: 'map' | 'journal' = 'map';
   private dialogue: { speaker: string; text: string } | null = null;
   private dialogueQueue: DialogueLine[] = [];
+  private dialogueAfter: (() => void) | null = null;
+  private dialogueChoices: SagaChoice[] | null = null;
+  private dialogueChoiceIndex = 0;
+  private choiceNavLatch = false;
+  private saga!: SagaSystem;
+  private lastWorldPos = { x: 0, z: 46 };
+  private lastEnemyCb: EnemyUpdateCallbacks | null = null;
+  private indoorBlend = 0;
   private story: StoryState = createStoryState(1);
   private sideQuests: SideQuestState = createSideQuestState();
   private puzzles: PuzzleState = createPuzzleState();
@@ -396,6 +419,8 @@ export class DawnbellEngine {
     this.initThree();
     this.initParticles();
     this.buildAllSceneObjects();
+    this.gfx.resize(this.mountEl.clientWidth || window.innerWidth, Math.max(1, this.mountEl.clientHeight || window.innerHeight), true);
+    this.gfx.apply();
 
     this.input.attach(this.renderer.domElement, () => this.gameState === 'playing' && !this.mapOpen && !this.dialogue);
     window.addEventListener('resize', this.onResizeBound);
@@ -458,6 +483,8 @@ export class DawnbellEngine {
           pz: this.pz,
           enemiesDefeated: this.enemiesDefeated,
           elapsedSeconds: this.elapsedSeconds,
+          saga: this.saga.serialize(),
+          worldPos: this.lastWorldPos,
         })
       );
     } catch {
@@ -487,6 +514,11 @@ export class DawnbellEngine {
         this.rowanGifted = Boolean(data.rowanGifted);
         if (data.timeOfDay === 'day' || data.timeOfDay === 'sunset' || data.timeOfDay === 'starlight') {
           this.timeOfDay = data.timeOfDay;
+        }
+        this.saga.load(data.saga);
+        if (data.worldPos && typeof data.worldPos.x === 'number') {
+          data.px = data.worldPos.x;
+          data.pz = data.worldPos.z;
         }
         if (typeof data.px === 'number' && typeof data.pz === 'number') {
           this.px = clamp(data.px, -WORLD_PLAY_RADIUS + 8, WORLD_PLAY_RADIUS - 8);
@@ -610,6 +642,7 @@ export class DawnbellEngine {
     this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+    this.gfx = new GraphicsPipeline(this.renderer, this.scene, this.camera, this.sunLight, this.isSoftwareGl);
 
     // Voxel sun orb high in the sky
     this.sunOrb = new THREE.Mesh(
@@ -649,7 +682,7 @@ export class DawnbellEngine {
     if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
     this.scene.add(this.particleMesh);
 
-    // Pre-allocated BotW Shockwave Ring pool (Parry, Jump-Strike Slam, Spin Attack, Explosions)
+    // Pre-allocated Shockwave ring pool (Parry, Jump-Strike Slam, Spin Attack, Explosions)
     const ringGeo = new THREE.RingGeometry(0.72, 1.0, 28);
     ringGeo.rotateX(-Math.PI / 2);
     for (let i = 0; i < 6; i++) {
@@ -784,12 +817,136 @@ export class DawnbellEngine {
 
     this.enemies = new EnemyManager(this.scene, this.mats);
     this.enemies.spawnAll();
+    this.initSaga();
 
     this.resetPlayerToOverlook();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
+  }
+
+  private initSaga(): void {
+    const sfx = (k: string) => {
+      if (k === 'coin' || k === 'door') this.audio.playPickup();
+      else if (k === 'item' || k === 'heal') this.audio.playChestOpen();
+      else if (k === 'gate' || k === 'win') this.audio.playShrineActivate();
+      else if (k === 'boss') this.audio.playTelegraph();
+    };
+    this.saga = new SagaSystem({
+      mats: this.mats,
+      scene: this.scene,
+      colliders: this.world.colliders,
+      inv: () => this.inv,
+      say: (lines, after) => this.enqueueDialogue(lines, after),
+      choose: (speaker, text, options) => this.presentChoice(speaker, text, options),
+      toast: (text, dur) => this.showToast(text, dur ?? 3),
+      sfx,
+      save: () => this.saveProgress(),
+      teleport: (x, y, z, yaw) => this.teleportPlayer(x, y, z, yaw),
+      spawnEnemy: (spec) => this.enemies.spawn(spec),
+      removeEnemies: (tag) => this.enemies.removeTagged(tag),
+      particles: (x, y, z, c, n, sp) => this.spawnParticles(x, y, z, c, n, sp ?? 5),
+      shake: (a) => (this.trauma = Math.min(1, this.trauma + a)),
+      player: () => ({ x: this.px, y: this.py, z: this.pz, yaw: this.pYaw }),
+      movePlayer: (x, y, z) => {
+        this.px = x;
+        this.py = y;
+        this.pz = z;
+        this.pvx = 0;
+        this.pvy = 0;
+        this.pvz = 0;
+        this.gliding = false;
+        this.climbing = false;
+      },
+      hurt: (dmg, fx, fz) => {
+        if (this.invulnTimer <= 0) this.takeDamage(dmg, fx, fz);
+      },
+      enemiesTagged: (tag) => this.enemies.enemies.filter((e) => (tag === '*' || e.tag === tag) && !e.dead && e.state !== 'ko'),
+      killEnemy: (e) => {
+        if (!this.lastEnemyCb || e.dead) return;
+        // scripted kill: ignore shields and armor
+        e.state = 'stunned';
+        this.enemies.damageEnemy(e, 99999, 0, 0, this.lastEnemyCb, { pierce: true });
+      },
+      stunEnemy: (e, secs) => {
+        if (e.dead || e.state === 'ko') return;
+        e.state = 'stunned';
+        e.stateTimer = secs;
+        this.enemies.tokenPool.release(e.id);
+      },
+      heal: () => {
+        this.inv.hp = this.inv.maxHp;
+      },
+      legacyTalk: (role) => this.runVillagerTalk({ role, name: 'Odo the Smith' }),
+      storyEvent: (ev) => this.triggerStoryEvent(ev),
+      anyEnemyAlive: (tag) => this.enemies.enemies.some((e) => e.tag === tag && !e.dead && e.state !== 'ko'),
+    });
+    setupChapterOne(this.saga);
+    setupChapterTwo(this.saga);
+    setupChapterThree(this.saga);
+    setupChapterFour(this.saga);
+    setupChronicle(this.saga);
+  }
+
+  private skyDomeMesh: THREE.Object3D | null = null;
+  private applyIndoorAtmosphere(dt: number): void {
+    if (!this.skyDomeMesh) {
+      this.world.group.traverse((o) => {
+        const mat = (o as THREE.Mesh).material as THREE.ShaderMaterial | undefined;
+        if (!this.skyDomeMesh && mat && (mat as THREE.ShaderMaterial).uniforms?.uZenith) this.skyDomeMesh = o;
+      });
+    }
+    const indoor = inPocket(this.px);
+    if (this.skyDomeMesh) this.skyDomeMesh.visible = !indoor;
+    this.sunOrb.visible = !indoor;
+    this.world.cloudsGroup.visible = !indoor;
+    this.world.starsMesh.visible = !indoor;
+    if (indoor) {
+      const room = this.saga.currentRoom;
+      const fogHex = room?.def.fog ?? '#17110c';
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.color.set(fogHex);
+        this.scene.fog.near = 14;
+        this.scene.fog.far = 44;
+      }
+      (this.scene.background as THREE.Color).set(fogHex);
+      this.sunLight.intensity = Math.min(this.sunLight.intensity, 1.05);
+      this.hemiLight.intensity = Math.min(this.hemiLight.intensity, 0.62);
+    } else {
+      // Regional moods: the Gloaming Fen is always at dusk, the coast is bright and salty
+      const fen = 1 - THREE.MathUtils.smoothstep(Math.hypot(this.px + 104, this.pz + 80), 26, 50);
+      if (fen > 0.001) {
+        const k = Math.min(1, Math.min(1, dt * 6.5) * fen * 1.4);
+        if (this.scene.fog instanceof THREE.Fog) {
+          this.scene.fog.color.lerp(_moodA.set('#8a6a7e'), k);
+          this.scene.fog.far = THREE.MathUtils.lerp(this.scene.fog.far, 170, k);
+          this.scene.fog.near = THREE.MathUtils.lerp(this.scene.fog.near, 30, k);
+        }
+        this.world.skyUniforms.uHorizon.value.lerp(_moodA.set('#e08a6a'), k);
+        this.world.skyUniforms.uZenith.value.lerp(_moodA.set('#4a3a6e'), k);
+        (this.scene.background as THREE.Color).lerp(_moodA.set('#e08a6a'), k);
+        this.sunLight.color.lerp(_moodA.set('#ffa070'), k);
+        this.hemiLight.color.lerp(_moodA.set('#b88aa0'), k);
+      }
+    }
+  }
+
+  private teleportPlayer(x: number, y: number, z: number, yaw: number): void {
+    this.px = x;
+    this.py = y;
+    this.pz = z;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.pvz = 0;
+    this.pYaw = yaw;
+    this.camYaw = yaw;
+    this.climbing = false;
+    this.gliding = false;
+    this.camPos.set(x - Math.sin(yaw) * 6, y + 4.2, z - Math.cos(yaw) * 6);
+    this.camLook.set(x, y + 1.6, z);
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camLook);
   }
 
   private resetPlayerToOverlook(): void {
@@ -821,7 +978,7 @@ export class DawnbellEngine {
     this.pip.root.position.set(this.px + 0.9, this.py + 1.9, this.pz - 0.5);
   }
 
-  startNewGame(startChapter: ChapterId = 1, skipIntroDialogue = false): void {
+  startNewGame(startChapter: ChapterId = 1, skipIntroDialogue = false, sagaSkip = 1): void {
     this.audio.unlock();
     this.inv = createInitialInventory();
     this.story = createStoryState(startChapter);
@@ -930,11 +1087,15 @@ export class DawnbellEngine {
 
     this.enemies.spawnAll();
     this.resetPlayerToOverlook();
+    this.saga.load({});
+    if (sagaSkip > 1) applySkip(this.saga.F, sagaSkip);
+    this.lastWorldPos = { x: this.px, z: this.pz };
 
     const chDef = CHAPTERS[startChapter];
     this.currentRegion = 'Awakening Overlook';
     this.regionBannerTimer = 3.2;
-    this.showToast(`${chDef.subtitle} — ${getNextObjectiveLabel(this.story)}`, 4.0);
+    void chDef;
+    this.showToast(this.saga.objectiveFn(), 4.0);
 
     // Immediately snap gameplay camera smoothly behind Wren framing the full Dawnbell Spire!
     this.camPos.set(this.px, this.py + 3.4, this.pz + 7.8);
@@ -942,7 +1103,7 @@ export class DawnbellEngine {
 
     this.setGameState('playing');
     if (!skipIntroDialogue) {
-      this.enqueueDialogue(chDef.introDialogue);
+      this.enqueueDialogue(sagaSkip > 1 ? [{ speaker: 'Pip', text: `Test start: Chapter ${['', 'One', 'Two', 'Three', 'Four'][sagaSkip]}. Captain Venn is waiting in the Hall of Wardens.` }] : OPENING);
     }
   }
 
@@ -1020,7 +1181,7 @@ export class DawnbellEngine {
   toggleDawnLamp(): void {
     if (this.gameState !== 'playing') return;
     if (!this.story.dawnLampUnlocked) {
-      this.showToast('The Dawn Lamp kindles when Chapter III: The Gloaming Fen begins!', 2.6);
+      this.showToast('The Dawn Lamp kindles when the Twilight Mere awakens!', 2.6);
       return;
     }
     this.dawnLampOn = !this.dawnLampOn;
@@ -1029,19 +1190,62 @@ export class DawnbellEngine {
     this.emitHud();
   }
 
-  private enqueueDialogue(lines: DialogueLine[]): void {
-    if (lines.length === 0) return;
+  private enqueueDialogue(lines: DialogueLine[], after?: () => void): void {
+    if (lines.length === 0) {
+      after?.();
+      return;
+    }
+    // A conversation started while another is open is queued after it.
+    if (this.dialogue) {
+      const prevAfter = this.dialogueAfter;
+      this.dialogueQueue.push(...lines);
+      this.dialogueAfter = () => {
+        prevAfter?.();
+        after?.();
+      };
+      this.emitHud();
+      return;
+    }
     this.dialogue = lines[0];
     this.dialogueQueue = lines.slice(1);
+    this.dialogueAfter = after ?? null;
+    this.dialogueChoices = null;
     this.input.exitPointerLock();
     this.emitHud();
   }
 
+  private presentChoice(speaker: string, text: string, options: SagaChoice[]): void {
+    this.dialogue = { speaker, text };
+    this.dialogueQueue = [];
+    this.dialogueAfter = null;
+    this.dialogueChoices = options;
+    this.dialogueChoiceIndex = Math.max(0, options.findIndex((o) => !o.disabled));
+    this.choiceNavLatch = true;
+    this.input.exitPointerLock();
+    this.emitHud();
+  }
+
+  pickChoice(index: number): void {
+    const opts = this.dialogueChoices;
+    if (!opts) return;
+    const o = opts[index];
+    if (!o || o.disabled) return;
+    this.dialogueChoices = null;
+    this.dialogue = null;
+    this.emitHud();
+    o.pick();
+    this.emitHud();
+  }
+
   dismissDialogue(): void {
+    if (this.dialogueChoices) return;
     if (this.dialogueQueue.length > 0) {
       this.dialogue = this.dialogueQueue.shift() ?? null;
     } else {
       this.dialogue = null;
+      const after = this.dialogueAfter;
+      this.dialogueAfter = null;
+      after?.();
     }
     this.emitHud();
   }
@@ -1049,6 +1253,14 @@ export class DawnbellEngine {
   selectRune(id: RuneId): void {
     this.activeRune = id;
     this.emitHud();
+  }
+
+  cycleGraphics(): string {
+    return this.gfx.cycleSetting();
+  }
+
+  graphicsLabel(): string {
+    return this.gfx.label();
   }
 
   cycleTimeOfDay(): void {
@@ -1171,11 +1383,7 @@ export class DawnbellEngine {
     const h = Math.max(1, this.mountEl.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
-    const isMobileViewport =
-      typeof window !== 'undefined' &&
-      (window.matchMedia?.('(pointer: coarse)').matches || w <= 900);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.5 : 2));
+    this.gfx.resize(w, h);
   }
 
   private afterDraw(cb: () => void): void {
@@ -1209,7 +1417,7 @@ export class DawnbellEngine {
     this.lastTime = now;
 
     this.stepFrame(realDt);
-    this.renderer.render(this.scene, this.camera);
+    this.gfx.render(realDt);
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -1243,7 +1451,24 @@ export class DawnbellEngine {
 
     // Handle global Pause / Map / Journal / Dialogue dismissals
     if (this.gameState === 'playing') {
-      if (this.dialogue) {
+      if (this.dialogue && this.dialogueChoices) {
+        const opts = this.dialogueChoices;
+        const dir = inp.moveZ > 0.5 ? -1 : inp.moveZ < -0.5 ? 1 : 0;
+        if (dir === 0) this.choiceNavLatch = false;
+        else if (!this.choiceNavLatch) {
+          this.choiceNavLatch = true;
+          let i = this.dialogueChoiceIndex;
+          for (let k = 0; k < opts.length; k++) {
+            i = (i + dir + opts.length) % opts.length;
+            if (!opts[i].disabled) break;
+          }
+          this.dialogueChoiceIndex = i;
+          this.emitHud();
+        }
+        if (inp.interactPressed || inp.jumpPressed || inp.attackPressed) {
+          this.pickChoice(this.dialogueChoiceIndex);
+        }
+      } else if (this.dialogue) {
         if (inp.interactPressed || inp.jumpPressed || inp.attackPressed || inp.pausePressed) {
           this.dismissDialogue();
         }
@@ -1272,6 +1497,7 @@ export class DawnbellEngine {
 
     // World ambient animations (water ripples, drifting clouds, sunbeams, wind ribbons, shrine crystals, campfires, spire bell)
     this.updateWorldAmbience(realDt);
+    this.applyIndoorAtmosphere(realDt);
 
     if (this.gameState === 'title') {
       this.updateTitleCamera(realDt);
@@ -1283,6 +1509,11 @@ export class DawnbellEngine {
 
     if (this.gameState !== 'playing' || this.mapOpen || this.dialogue) {
       this.updateParticles(realDt);
+      if (this.gameState === 'playing' && this.dialogue) {
+        // Keep Wren and the camera where she is (she may just have stepped through a door)
+        this.updateHeroVisuals(realDt, 0);
+        this.updateGameplayCamera(realDt, inp);
+      }
       return;
     }
 
@@ -1349,7 +1580,7 @@ export class DawnbellEngine {
       }
     }
 
-    // 4. Lock-on Targeting & Classic Zelda Z-Target Camera Recenter!
+    // 4. Lock-on Targeting & camera recenter
     if (inp.lockOnPressed) {
       if (this.lockedTarget && !this.lockedTarget.dead) {
         this.lockedTarget = null;
@@ -1380,6 +1611,7 @@ export class DawnbellEngine {
       onExplosion: (x, y, z, r, dmg) => this.triggerExplosion(x, y, z, r, dmg),
       spawnParticles: (x, y, z, col, count, spd) => this.spawnParticles(x, y, z, col, count, spd),
     };
+    this.lastEnemyCb = enemyCallbacks;
 
     const { anyAggro, imminentThreat } = this.enemies.update(
       simDt,
@@ -1412,11 +1644,13 @@ export class DawnbellEngine {
       }
     }
 
-    // 7. Update Arrows, Active Bomb, Stasis Boulders, Pickups & Interactions
+    // 7. Update Arrows, Active Bomb, Stillstone Boulders, Pickups & Interactions
     this.updateArrows(simDt, enemyCallbacks);
     this.updateActiveBomb(simDt, enemyCallbacks);
-    this.updateStasisBoulders(simDt, enemyCallbacks);
+    this.updateStillstoneBoulders(simDt, enemyCallbacks);
     this.updatePickupsAndInteractions(realDt, inp);
+    this.saga.update(realDt);
+    if (!inPocket(this.px)) this.lastWorldPos = { x: this.px, z: this.pz };
     this.updateParticles(realDt);
 
     // 8. Visuals, Pip Companion, Camera & Region Check
@@ -1838,7 +2072,7 @@ export class DawnbellEngine {
 
     // Soft natural valley perimeter constraint
     const rCenter = Math.hypot(nextX, nextZ);
-    if (rCenter > WORLD_PLAY_RADIUS) {
+    if (rCenter > WORLD_PLAY_RADIUS && !inPocket(nextX)) {
       const k = WORLD_PLAY_RADIUS / rCenter;
       nextX *= k;
       nextZ *= k;
@@ -1885,7 +2119,7 @@ export class DawnbellEngine {
     }
 
     // Water swimming check
-    if (floorY < WATER_Y - 0.55 && this.py <= WATER_Y - 0.35) {
+    if (floorY < WATER_Y - 0.55 && this.py <= WATER_Y - 0.35 && (!inPocket(this.px) || Boolean(this.saga.F.charm))) {
       this.swimming = true;
       this.gliding = false;
       this.grounded = false;
@@ -2049,7 +2283,7 @@ export class DawnbellEngine {
         }
         this.spawnParticles(b.x, b.y + 0.45, b.z, 0x58c448, 10, 4.8, 9, 0.16);
         this.spawnParticles(b.x, b.y + 0.55, b.z, 0xf25a52, 3, 3.6, 8, 0.12);
-        // Classic Zelda bush foraging bonus!
+        // bush foraging bonus
         if (b.index % 5 === 0) {
           this.inv.marks += 2;
           this.audio.playPickup();
@@ -2107,12 +2341,14 @@ export class DawnbellEngine {
     const reach = this.isSpinning ? 3.2 : 2.7;
     const fx = Math.sin(this.pYaw);
     const fz = Math.cos(this.pYaw);
-    const dmg = computeSwordDamage({
-      comboStep: this.comboStep,
-      isSpinAttack: this.isSpinning,
-      isFlurryRush: this.flurryTimer > 0,
-      isJumpStrike: !this.grounded,
-    });
+    const dmg = Math.round(
+      computeSwordDamage({
+        comboStep: this.comboStep,
+        isSpinAttack: this.isSpinning,
+        isFlurryRush: this.flurryTimer > 0,
+        isJumpStrike: !this.grounded,
+      }) * ((this.saga.F.sword as number) >= 2 ? 1.35 : 1)
+    );
 
     const cb: EnemyUpdateCallbacks = {
       onPlayerDamaged: () => {},
@@ -2135,13 +2371,13 @@ export class DawnbellEngine {
 
       this.attackHitSet.add(e.id);
       const kb = this.isSpinning || this.comboStep === 3 ? 12 : 6.5;
-      this.enemies.damageEnemy(e, dmg, (dx / (dist || 1)) * kb, (dz / (dist || 1)) * kb, cb);
+      this.enemies.damageEnemy(e, dmg, (dx / (dist || 1)) * kb, (dz / (dist || 1)) * kb, cb, this.isSpinning ? { pierce: true } : undefined);
       this.audio.playHit(this.isSpinning || this.comboStep === 3);
       this.hitstopTimer = this.isSpinning || this.comboStep === 3 ? 0.055 : 0.032;
       this.trauma = Math.min(1, this.trauma + (this.isSpinning ? 0.35 : 0.16));
     }
 
-    // Strike Stasis Boulders to build kinetic launch energy!
+    // Strike Stillstone Boulders to build kinetic launch energy!
     for (let i = 0; i < this.world.stasisBoulders.length; i++) {
       const sb = this.world.stasisBoulders[i];
       if (sb.stasisTimer <= 0 || this.attackHitSet.has(sb.id)) continue;
@@ -2156,7 +2392,7 @@ export class DawnbellEngine {
         sb.arrowIndicator.visible = true;
         sb.arrowIndicator.rotation.y = Math.atan2(sb.chargeDirX, sb.chargeDirZ);
         sb.arrowIndicator.scale.set(1, 1, 0.7 + sb.stasisHits * 0.25);
-        this.audio.playStasisHit(sb.stasisHits);
+        this.audio.playStillstoneHit(sb.stasisHits);
         this.hitstopTimer = 0.035;
         this.spawnParticles(sb.x, sb.y + 1.0, sb.z, 0xffe252, 10, 5.5);
       }
@@ -2192,7 +2428,7 @@ export class DawnbellEngine {
       }
     }
 
-    // Classic Zelda Bush-Slicing!
+    // bush slicing
     this.sliceNearbyBushes(reach + 0.55);
   }
 
@@ -2300,7 +2536,7 @@ export class DawnbellEngine {
         }
       }
 
-      // Bram's Fletcher Trial — Crimson Archery Bull's-Eye Targets!
+      // Odo's Fletcher Trial — Crimson Archery Bull's-Eye Targets!
       if (!hit) {
         for (let j = 0; j < this.world.archeryTargets.length; j++) {
           const tgt = this.world.archeryTargets[j];
@@ -2314,8 +2550,8 @@ export class DawnbellEngine {
             this.sideQuests = qRes.state;
             this.showToast(
               this.hitTargets.length >= SIDE_QUESTS.bram_archery.targetCount
-                ? "Bull's-eye! All 3 targets struck — return to Bram the Smith!"
-                : `Bull's-eye! (${this.hitTargets.length}/3 Bram Archery Targets)`,
+                ? "Bull's-eye! All 3 targets struck — return to Odo the Smith!"
+                : `Bull's-eye! (${this.hitTargets.length}/3 archery targets)`,
               3.2
             );
             this.saveProgress();
@@ -2371,11 +2607,12 @@ export class DawnbellEngine {
 
   private handleEnemyKilled(e: EnemyEntity): void {
     this.enemiesDefeated++;
+    this.saga.onEnemyKilled(e);
     this.inv.marks += e.kind === 'sentinel' ? 80 : e.kind === 'beetle' ? 15 : 8;
     this.hitstopTimer = e.kind === 'sentinel' ? 0.08 : 0.04;
     this.trauma = Math.min(1, this.trauma + (e.kind === 'sentinel' ? 0.7 : 0.3));
-    if (e.kind === 'sentinel') {
-      this.showToast('Iron Sentinel defeated! The Shrine of Stillness lies open!', 4.2);
+    if (e.kind === 'sentinel' && !e.tag) {
+      this.showToast('Mirror Colossus defeated! The Shrine of Stillness lies open!', 4.2);
       this.audio.playShrineActivate();
       this.triggerStoryEvent('defeated_sentinel');
     }
@@ -2404,29 +2641,21 @@ export class DawnbellEngine {
       this.audio.playShrineActivate();
       this.spawnParticles(this.px, this.py + 1.6, this.pz, 0xffe466, 28, 7.5, -2, 0.24);
       if (res.chapterJustCompleted === 1) {
-        this.timeOfDay = 'sunset';
-        this.showToast(`Chapter I Complete! ${finishedDef.rewardText}`, 4.5);
+        this.showToast(`Bell Shrines, part one complete! ${finishedDef.rewardText}`, 4.5);
         this.enqueueDialogue([
           { speaker: 'The Great Dawnbell', text: finishedDef.completionText },
           ...CHAPTERS[2].introDialogue,
         ]);
       } else if (res.chapterJustCompleted === 2) {
-        this.timeOfDay = 'starlight';
         this.dawnLampOn = true;
-        this.showToast(`Chapter II Complete! Dawn Lamp Kindled (Press G to toggle)!`, 4.8);
+        this.showToast(`Bell Shrines, part two complete! Dawn Lamp kindled (press G to toggle)`, 4.8);
         this.enqueueDialogue([
           { speaker: 'The Great Dawnbell', text: finishedDef.completionText },
           ...CHAPTERS[3].introDialogue,
         ]);
       } else if (res.chapterJustCompleted === 3 || res.storyFinished) {
-        this.timeOfDay = 'day';
-        this.victory = true;
-        this.showToast('All three Chapters complete! Eternal Dawn returns to Dawnbell!', 5.0);
-        window.setTimeout(() => {
-          if (this.running && this.gameState === 'playing') {
-            this.setGameState('gameover');
-          }
-        }, 1600);
+        this.showToast('All three Bell Shrines sing together! Their song will keep the realm door from creaking a little longer.', 5.0);
+        this.enqueueDialogue([{ speaker: 'The Great Dawnbell', text: finishedDef.completionText }]);
       }
     } else if (res.newlyCompletedGoal) {
       this.showToast(`Objective Complete: ${res.newlyCompletedGoal}`, 3.2);
@@ -2449,7 +2678,7 @@ export class DawnbellEngine {
       this.inv.maxHp += 2;
       this.inv.hp = this.inv.maxHp;
       this.inv.marks += 100;
-      this.showToast("Side Quest Complete: The Three Ancient Trials! +1 Heart Container & +100 Marks!", 4.5);
+      this.showToast("Side Quest Complete: The Three Ancient Trials! +1 Heartstone & +100 Marks!", 4.5);
     } else {
       this.showToast(`Ancient Puzzle Solved (${solvedCount}/3)! Relic Chest unlocked!`, 3.6);
     }
@@ -2461,7 +2690,7 @@ export class DawnbellEngine {
     bell.swingVel = 7.2;
     const res = ringChimeBell(this.puzzles, bell.color);
     this.puzzles = res.state;
-    this.audio.playStasisHit(Math.max(1, res.stepIndex * 2));
+    this.audio.playStillstoneHit(Math.max(1, res.stepIndex * 2));
     this.spawnParticles(bell.x, bell.y + 1.9, bell.z, 0xffe678, 14, 5.2, 4, 0.18);
     for (const b of this.world.chimeBells) {
       b.lit = isPuzzleSolved(this.puzzles, 'chime_bells') || this.puzzles.chimeProgress.includes(b.color);
@@ -2565,8 +2794,8 @@ export class DawnbellEngine {
       this.showToast('Ember Bomb deployed — press Rune again to detonate!', 2.0);
     } else if (this.activeRune === 'stasis') {
       if (this.runeCooldowns.stasis > 0) return;
-      // Lock nearest Stasis Boulder or Enemy within 18m in front!
-      let bestBoulder: StasisBoulderProp | null = null;
+      // Lock nearest Stillstone Boulder or Enemy within 18m in front!
+      let bestBoulder: StillstoneBoulderProp | null = null;
       let bestDist = 18;
       for (const sb of this.world.stasisBoulders) {
         const d = Math.hypot(sb.x - this.px, sb.z - this.pz);
@@ -2582,9 +2811,9 @@ export class DawnbellEngine {
         bestBoulder.vy = 0;
         bestBoulder.vz = 0;
         this.runeCooldowns.stasis = 6.5;
-        this.audio.playStasisLock();
+        this.audio.playStillstoneLock();
         this.spawnParticles(bestBoulder.x, bestBoulder.y + 1.0, bestBoulder.z, 0xffe454, 16, 5);
-        this.showToast('Stasis Locked! Strike boulder with sword to launch!', 2.6);
+        this.showToast('Stillstone Locked! Strike boulder with sword to launch!', 2.6);
         return;
       }
 
@@ -2592,11 +2821,11 @@ export class DawnbellEngine {
       if (bestEnemy) {
         this.enemies.freezeEnemy(bestEnemy, 5.0);
         this.runeCooldowns.stasis = 7.5;
-        this.audio.playStasisLock();
+        this.audio.playStillstoneLock();
         this.spawnParticles(bestEnemy.x, bestEnemy.y + 1.0, bestEnemy.z, 0xffe454, 16, 5);
-        this.showToast(`${bestEnemy.name} frozen in Stasis!`, 2.2);
+        this.showToast(`${bestEnemy.name} frozen in Stillstone!`, 2.2);
       } else {
-        this.showToast('No boulder or enemy in Stasis range', 1.6);
+        this.showToast('No boulder or enemy in Stillstone range', 1.6);
       }
     } else if (this.activeRune === 'gale') {
       if (this.runeCooldowns.gale > 0) return;
@@ -2636,7 +2865,7 @@ export class DawnbellEngine {
       const onWater = gh <= WATER_Y + 0.25;
       const baseY = onWater ? WATER_Y - 0.15 : gh;
       const pillarId = `cryo_${++this.cryonisSeq}`;
-      const plan = planCryonisPillars(
+      const plan = planFrostrisePillars(
         this.cryonisPillars.map((c) => ({ id: c.id, x: c.x, z: c.z })),
         { id: pillarId, x: tx, z: tz },
         3
@@ -2654,7 +2883,7 @@ export class DawnbellEngine {
           this.cryonisPillars.splice(oldIdx, 1);
         }
       }
-      const mesh = buildCryonisPillar(this.mats);
+      const mesh = buildFrostrisePillar(this.mats);
       mesh.position.set(tx, baseY - 2.4, tz);
       this.scene.add(mesh);
       const collider: SolidCollider = {
@@ -2674,15 +2903,15 @@ export class DawnbellEngine {
       this.world.proxyRegistry.register(collider);
       this.cryonisPillars.push({ id: pillarId, x: tx, baseY, z: tz, rise: 0, mesh, collider });
       this.runeCooldowns.cryonis = 2.0;
-      this.audio.playStasisLock();
+      this.audio.playStillstoneLock();
       this.input.rumble(0.42, 130);
       this.spawnParticles(tx, baseY + 0.6, tz, 0xa8f6ff, 20, 6.2, 8, 0.22);
-      this.showToast(onWater ? 'Cryonis Ice Bridge raised! Climb or leap across!' : 'Cryonis Ice Pillar raised! Climb for high ground!', 2.4);
+      this.showToast(onWater ? 'Frostrise Ice Bridge raised! Climb or leap across!' : 'Frostrise Ice Pillar raised! Climb for high ground!', 2.4);
     }
   }
 
   private updateActiveBomb(simDt: number, _cb: EnemyUpdateCallbacks): void {
-    // Animate rising Cryonis Ice Pillars!
+    // Animate rising Frostrise Ice Pillars!
     for (const cp of this.cryonisPillars) {
       if (cp.rise < 1) {
         cp.rise = Math.min(1, cp.rise + simDt * 4.2);
@@ -2803,7 +3032,7 @@ export class DawnbellEngine {
     this.triggerExplosion(b.x, b.y + 0.5, b.z, 6.8, 64);
   }
 
-  private updateStasisBoulders(simDt: number, cb: EnemyUpdateCallbacks): void {
+  private updateStillstoneBoulders(simDt: number, cb: EnemyUpdateCallbacks): void {
     for (const sb of this.world.stasisBoulders) {
       if (sb.stasisTimer > 0) {
         sb.stasisTimer -= simDt;
@@ -2819,7 +3048,7 @@ export class DawnbellEngine {
           }
           sb.arrowIndicator.visible = false;
           if (sb.stasisHits > 0) {
-            const launch = computeStasisLaunch({
+            const launch = computeStillstoneLaunch({
               hits: sb.stasisHits,
               dirX: sb.chargeDirX,
               dirZ: sb.chargeDirZ,
@@ -2828,7 +3057,7 @@ export class DawnbellEngine {
             sb.vy = launch.vy;
             sb.vz = launch.vz;
             sb.stasisHits = 0;
-            this.audio.playStasisLaunch();
+            this.audio.playStillstoneLaunch();
             this.trauma = Math.min(1, this.trauma + 0.35);
             this.spawnParticles(sb.x, sb.y + 0.9, sb.z, 0xffe252, 16, 7);
           }
@@ -2872,7 +3101,7 @@ export class DawnbellEngine {
         // Check Heavy Stone Socket Lock Puzzle!
         const sock = this.world.runicSocket;
         if (!sock.locked) {
-          const lockRes = checkStasisSocketLock(this.puzzles, sb.x, sb.z, sock.x, sock.z);
+          const lockRes = checkStillstoneSocketLock(this.puzzles, sb.x, sb.z, sock.x, sock.z);
           if (lockRes.justSolved) {
             this.puzzles = lockRes.state;
             sb.x = sock.x;
@@ -3043,16 +3272,10 @@ export class DawnbellEngine {
             else if (s.id === 'shrine_embers') this.triggerStoryEvent('awakened_ember_shrine');
             else if (s.id === 'shrine_stillness') this.triggerStoryEvent('awakened_stillness_shrine');
             this.saveProgress();
-            if (res.allComplete && !this.victory) {
-              this.victory = true;
-              this.showToast('All 3 Bell Shrines awakened! The Great Dawnbell tolls across the realm!', 5.0);
-              window.setTimeout(() => {
-                if (this.running && this.gameState === 'playing') {
-                  this.setGameState('gameover');
-                }
-              }, 1400);
-            } else if (!res.allComplete) {
-              this.showToast(`${s.name} Awakened! +1 Heart Container & Full Heal!`, 3.6);
+            if (res.allComplete) {
+              this.showToast('All 3 Bell Shrines awakened! The Great Dawnbell hums across the realm!', 5.0);
+            } else {
+              this.showToast(`${s.name} Awakened! +1 Heartstone & Full Heal!`, 3.6);
             }
           }
         };
@@ -3123,100 +3346,24 @@ export class DawnbellEngine {
       }
     }
 
-    // 4. Realm NPCs (Odo, Mira, Bram, Merchant Rowan, Archmage Sedric, Guildmaster Keldor)
+    // 3b. Gallowmark saga: townsfolk, doors, signs, quest objects
+    const sagaHit = this.saga.interaction(bestDist + 0.3);
+    if (sagaHit) {
+      bestDist = sagaHit.dist;
+      this.promptLabel = sagaHit.label;
+      this.nearestInteractAction = () => {
+        this.audio.playPickup();
+        sagaHit.act();
+      };
+    }
+
+    // 4. Realm NPCs (Mira, Merchant Rowan, Archmage Sedric, Guildmaster Keldor)
     for (const npc of this.world.npcs) {
       const d = Math.hypot(npc.x - this.px, npc.z - this.pz);
       if (d < 3.4 && d < bestDist) {
         bestDist = d;
         this.promptLabel = `Speak with ${npc.name}`;
-        this.nearestInteractAction = () => {
-          this.audio.playPickup();
-          if (npc.role === 'warden') {
-            this.triggerStoryEvent('spoke_odo');
-            this.enqueueDialogue(getOdoDialogue(this.story));
-          } else if (npc.role === 'herbalist') {
-            const count = this.inv.apples + this.inv.meals;
-            const res = getMiraDialogue(this.sideQuests, count);
-            if (res.action === 'accept') {
-              this.sideQuests = acceptSideQuest(this.sideQuests, 'mira_harvest');
-              const pRes = setSideQuestProgress(this.sideQuests, 'mira_harvest', count, false);
-              this.sideQuests = pRes.state;
-              this.showToast('Side Quest Accepted: Hearthbrook Harvest', 2.8);
-            } else if (res.action === 'complete') {
-              const comp = completeSideQuest(this.sideQuests, 'mira_harvest');
-              this.sideQuests = comp.state;
-              if (comp.newlyCompleted) {
-                this.inv.meals += 2;
-                this.inv.marks += 40;
-                this.inv.arrows += 10;
-                this.audio.playShrineActivate();
-                this.showToast('Side Quest Complete: Hearthbrook Harvest! +2 Skewers · +40 Marks · +10 Arrows!', 4.0);
-              }
-            }
-            this.saveProgress();
-            this.enqueueDialogue(res.lines);
-          } else if (npc.role === 'blacksmith') {
-            const res = getBramDialogue(this.sideQuests, this.hitTargets.length);
-            if (res.action === 'accept') {
-              this.sideQuests = acceptSideQuest(this.sideQuests, 'bram_archery');
-              const pRes = setSideQuestProgress(this.sideQuests, 'bram_archery', this.hitTargets.length, false);
-              this.sideQuests = pRes.state;
-              this.showToast("Side Quest Accepted: Bram's Fletcher Trial", 2.8);
-            } else if (res.action === 'complete') {
-              const comp = completeSideQuest(this.sideQuests, 'bram_archery');
-              this.sideQuests = comp.state;
-              if (comp.newlyCompleted) {
-                this.inv.maxHp += 2;
-                this.inv.hp = this.inv.maxHp;
-                this.inv.arrows += 20;
-                this.inv.marks += 50;
-                this.audio.playShrineActivate();
-                this.showToast("Side Quest Complete: Bram's Fletcher Trial! +1 Heart Container · +20 Arrows!", 4.2);
-              }
-            }
-            this.saveProgress();
-            this.enqueueDialogue(res.lines);
-          } else if (npc.role === 'merchant') {
-            if (!this.rowanGifted) {
-              this.rowanGifted = true;
-              this.inv.arrows += 5;
-              this.showToast('Merchant Rowan gifted you +5 Valenrock Arrows!', 2.8);
-              this.saveProgress();
-            }
-            this.enqueueDialogue([
-              {
-                speaker: npc.name,
-                text: 'Welcome to Valenrock Square, traveler! The Grand Fountain and Castle Gatehouse have stood watch over the Great North Road for five hundred winters.',
-              },
-              {
-                speaker: npc.name,
-                text: 'Use the Home-Teleport Lodestones on your World Map (M) to travel swiftly between Valenrock, Hearthbrook Keep, Sunscorch Oasis, and the Wizards’ Sea Tower — and beware the Ashen Wilds north of the stone ditch!',
-              },
-            ]);
-          } else if (npc.role === 'wizard') {
-            this.enqueueDialogue([
-              {
-                speaker: npc.name,
-                text: 'Greetings, bearer of the Dawnbell Runes! From our azure Sea Tower we study the Resonance Bells, the Druidic Stone Circle, and the ancient forces of Ember, Stasis, Gale, and Cryonis.',
-              },
-              {
-                speaker: npc.name,
-                text: 'Check your Quest Journal (I) whenever you seek the Three Ancient Trials — solving all three unlocks the Warden’s Relic!',
-              },
-            ]);
-          } else if (npc.role === 'prospector') {
-            this.enqueueDialogue([
-              {
-                speaker: npc.name,
-                text: 'Ho there! Guildmaster Keldor of the Dwarven Ore Quarry. Strike or blast any gleaming Copper, Gold, or blue Mithril vein with your sword or Ember Bomb!',
-              },
-              {
-                speaker: npc.name,
-                text: `You’ve assayed ${this.minedOres.length}/3 veins for the Valenrock smithies. The richest Mithril seams sleep in the deep Quarry and up in the Ashen Wilds!`,
-              },
-            ]);
-          }
-        };
+        this.nearestInteractAction = () => this.runVillagerTalk(npc);
       }
     }
 
@@ -3280,6 +3427,95 @@ export class DawnbellEngine {
     if (inp.interactPressed && this.nearestInteractAction) {
       this.nearestInteractAction();
     }
+  }
+
+  private runVillagerTalk(npc: { role: string; name: string }): void {
+      this.audio.playPickup();
+      if (npc.role === 'warden') {
+        this.triggerStoryEvent('spoke_odo');
+        this.enqueueDialogue(getOdoDialogue(this.story));
+      } else if (npc.role === 'herbalist') {
+        const count = this.inv.apples + this.inv.meals;
+        const res = getMiraDialogue(this.sideQuests, count);
+        if (res.action === 'accept') {
+          this.sideQuests = acceptSideQuest(this.sideQuests, 'mira_harvest');
+          const pRes = setSideQuestProgress(this.sideQuests, 'mira_harvest', count, false);
+          this.sideQuests = pRes.state;
+          this.showToast('Side Quest Accepted: Brackenford Harvest', 2.8);
+        } else if (res.action === 'complete') {
+          const comp = completeSideQuest(this.sideQuests, 'mira_harvest');
+          this.sideQuests = comp.state;
+          if (comp.newlyCompleted) {
+            this.inv.meals += 2;
+            this.inv.marks += 40;
+            this.inv.arrows += 10;
+            this.audio.playShrineActivate();
+            this.showToast('Side Quest Complete: Brackenford Harvest! +2 Skewers · +40 Marks · +10 Arrows!', 4.0);
+          }
+        }
+        this.saveProgress();
+        this.enqueueDialogue(res.lines);
+      } else if (npc.role === 'blacksmith') {
+        const res = getBramDialogue(this.sideQuests, this.hitTargets.length);
+        if (res.action === 'accept') {
+          this.sideQuests = acceptSideQuest(this.sideQuests, 'bram_archery');
+          const pRes = setSideQuestProgress(this.sideQuests, 'bram_archery', this.hitTargets.length, false);
+          this.sideQuests = pRes.state;
+          this.showToast("Side Quest Accepted: Odo's Fletcher Trial", 2.8);
+        } else if (res.action === 'complete') {
+          const comp = completeSideQuest(this.sideQuests, 'bram_archery');
+          this.sideQuests = comp.state;
+          if (comp.newlyCompleted) {
+            this.inv.maxHp += 2;
+            this.inv.hp = this.inv.maxHp;
+            this.inv.arrows += 20;
+            this.inv.marks += 50;
+            this.audio.playShrineActivate();
+            this.showToast("Side Quest Complete: Odo's Fletcher Trial! +1 Heartstone · +20 Arrows!", 4.2);
+          }
+        }
+        this.saveProgress();
+        this.enqueueDialogue(res.lines);
+      } else if (npc.role === 'merchant') {
+        if (!this.rowanGifted) {
+          this.rowanGifted = true;
+          this.inv.arrows += 5;
+          this.showToast('Merchant Rowan gifted you +5 Highcrown Arrows!', 2.8);
+          this.saveProgress();
+        }
+        this.enqueueDialogue([
+          {
+            speaker: npc.name,
+            text: 'Welcome to Highcrown Square, traveler! The Grand Fountain and Castle Gatehouse have stood watch over the Great North Road for five hundred winters.',
+          },
+          {
+            speaker: npc.name,
+            text: 'Use the Home-Teleport Lodestones on your World Map (M) to travel swiftly between Highcrown, Brackenford Keep, Sunscorch Oasis, and the Wizards’ Sea Tower — and beware the Ashen Wilds north of the stone ditch!',
+          },
+        ]);
+      } else if (npc.role === 'wizard') {
+        this.enqueueDialogue([
+          {
+            speaker: npc.name,
+            text: 'Greetings, bearer of the Dawnbell Runes! From our azure Sea Tower we study the Resonance Bells, the Druidic Stone Circle, and the ancient forces of Ember, Stillstone, Gale, and Frostrise.',
+          },
+          {
+            speaker: npc.name,
+            text: 'Check your Quest Journal (I) whenever you seek the Three Ancient Trials — solving all three unlocks the Warden’s Relic!',
+          },
+        ]);
+      } else if (npc.role === 'prospector') {
+        this.enqueueDialogue([
+          {
+            speaker: npc.name,
+            text: 'Ho there! Guildmaster Keldor of the Dwarven Ore Quarry. Strike or blast any gleaming Copper, Gold, or blue Mithril vein with your sword or Ember Bomb!',
+          },
+          {
+            speaker: npc.name,
+            text: `You’ve assayed ${this.minedOres.length}/3 veins for the Highcrown smithies. The richest Mithril seams sleep in the deep Quarry and up in the Ashen Wilds!`,
+          },
+        ]);
+      }
   }
 
   private findNearestLockableEnemy(maxRange = 22): EnemyEntity | null {
@@ -3378,11 +3614,13 @@ export class DawnbellEngine {
     this.sunLight.target.position.set(this.px, this.py, this.pz);
     this.sunOrb.position.set(sunX, sunY * 1.45, sunZ);
     this.world.skyUniforms.uSunDir.value.set(sunX, sunY * 1.45, sunZ).normalize();
+    this.world.skyUniforms.uPost.value = this.gfx.usesPost() ? 1 : 0;
+    this.gfx.updateAtmosphere(this.world.skyUniforms.uSunDir.value, this.sunLight.color, this.timeOfDay);
     (this.sunOrb.material as THREE.MeshBasicMaterial).color.setHex(
       this.timeOfDay === 'day' ? 0xfff4bc : this.timeOfDay === 'sunset' ? 0xff9a44 : 0xd8ecff
     );
 
-    // Turn Hearthbrook Windmill sails, Wizards' Tower arcane crystal ring, & flutter Dawnbell Spire royal banners!
+    // Turn Brackenford Windmill sails, Wizards' Tower arcane crystal ring, & flutter Dawnbell Spire royal banners!
     this.world.windmillSails.rotation.z -= dt * 0.65;
     this.world.wizardsCrystalRing.rotation.y += dt * 0.85;
     for (let i = 0; i < this.world.spireBanners.length; i++) {
@@ -3621,7 +3859,7 @@ export class DawnbellEngine {
       }
     }
 
-    // Grazing RuneScape-inspired Sheep & Dairy Cows in Hearthbrook pastures
+    // Grazing classic Sheep & Dairy Cows in Brackenford pastures
     for (const an of this.world.pastureAnimals) {
       const graze = Math.sin(t * 0.65 + an.phase) > 0.15;
       if (graze) {
@@ -3881,7 +4119,7 @@ export class DawnbellEngine {
     const pivotY = this.py + (this.isAiming ? 1.62 : 1.75);
     const pivotZ = this.pz;
 
-    let dist = this.isAiming ? 3.1 : this.gliding ? 9.5 : 7.8;
+    let dist = this.isAiming ? 3.1 : this.gliding ? 9.5 : this.saga?.currentRoom ? 5.4 : 7.8;
     const rightOffset = this.isAiming ? 0.95 : 0;
 
     const cosP = Math.cos(this.camPitch);
@@ -3916,6 +4154,15 @@ export class DawnbellEngine {
 
     const minCamY = getTerrainHeight(desiredX, desiredZ) + 0.85;
     if (desiredY < minCamY) desiredY = minCamY;
+
+    // Indoors: keep the camera inside the room's walls and under the rafters
+    const room = this.saga?.currentRoom;
+    if (room) {
+      const m = 1.6 + 0.35;
+      desiredX = Math.min(Math.max(desiredX, room.ox + m), room.ox + room.w * 1.6 - m);
+      desiredZ = Math.min(Math.max(desiredZ, room.oz + m), room.oz + room.h * 1.6 - m);
+      desiredY = Math.min(desiredY, 3.15);
+    }
 
     this.camPos.x = damp(this.camPos.x, desiredX, 14, dt);
     this.camPos.y = damp(this.camPos.y, desiredY, 14, dt);
@@ -4001,9 +4248,9 @@ export class DawnbellEngine {
       mapOpen: this.mapOpen,
       mapTab: this.mapTab,
       story: this.story,
-      chapterRoman: chDef.roman,
-      chapterTitle: chDef.title,
-      activeObjective: getNextObjectiveLabel(this.story),
+      chapterRoman: this.saga.chapterFn().roman as HudSnapshot['chapterRoman'],
+      chapterTitle: this.saga.chapterFn().title,
+      activeObjective: this.saga.objectiveFn(),
       sideQuests: this.sideQuests,
       puzzles: this.puzzles,
       dawnLampUnlocked: this.story.dawnLampUnlocked,
@@ -4017,6 +4264,10 @@ export class DawnbellEngine {
       totalChests: this.world.chests.length,
       dialogue: this.dialogue,
       dialogueRemaining: this.dialogueQueue.length,
+      dialogueChoices: this.dialogueChoices ? this.dialogueChoices.map((o) => ({ label: o.label, disabled: Boolean(o.disabled) })) : null,
+      dialogueChoiceIndex: this.dialogueChoiceIndex,
+      sagaJournal: this.saga.journalFn(),
+      indoors: inPocket(this.px),
     });
   }
 
@@ -4031,6 +4282,7 @@ export class DawnbellEngine {
     window.removeEventListener('resize', this.onResizeBound);
     this.input.detach();
     this.world.dispose();
+    this.gfx.dispose();
     this.mats.dispose();
     this.renderer.dispose();
   }

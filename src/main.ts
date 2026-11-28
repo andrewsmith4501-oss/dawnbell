@@ -17,7 +17,8 @@ const uiMount = document.getElementById('ui-mount')!;
 let engine: DawnbellEngine | null = null;
 
 const hud = new GameHud(uiMount, {
-  onNewGame: (ch?: ChapterId) => engine?.startNewGame(ch ?? 1, false),
+  onNewGame: (ch?: number) => engine?.startNewGame(1, false, ch ?? 1),
+  onPickChoice: (i) => engine?.pickChoice(i),
   onContinue: () => engine?.continueGame(),
   onResume: () => engine?.resumeGame(),
   onPause: () => engine?.pauseGame(),
@@ -30,6 +31,8 @@ const hud = new GameHud(uiMount, {
   onSelectMapTab: (tab) => engine?.openMapTab(tab),
   onToggleLamp: () => engine?.toggleDawnLamp(),
   onCycleTime: () => engine?.cycleTimeOfDay(),
+  onCycleGraphics: () => engine?.cycleGraphics() ?? 'Graphics: Auto',
+  getGraphicsLabel: () => engine?.graphicsLabel() ?? 'Graphics: Auto',
   onFastTravel: (id) => engine?.fastTravelTo(id),
   onSelectRune: (id) => engine?.selectRune(id),
   onDismissDialogue: () => engine?.dismissDialogue(),
@@ -47,14 +50,14 @@ const hud = new GameHud(uiMount, {
 engine = new DawnbellEngine(canvasMount, (snap) => {
   hud.render(snap);
 });
+if (new URLSearchParams(window.location.search).has('debug')) (window as unknown as { __db: unknown }).__db = engine;
 engine.setPadMenuHandler((ev) => hud.handleGamepadMenu(ev));
 
 // Support ?autostart=1 (& optional ?chapter=2|3) for instant unobstructed gameplay boot
 const params = new URLSearchParams(window.location.search);
 if (params.get('autostart') === '1') {
   const chParam = Number(params.get('chapter'));
-  const startCh: ChapterId = chParam === 2 ? 2 : chParam === 3 ? 3 : 1;
-  engine.startNewGame(startCh, true);
+  engine.startNewGame(1, true, chParam >= 2 && chParam <= 4 ? chParam : 1);
 }
 
 window.addEventListener('beforeunload', () => {
