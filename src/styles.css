@@ -1335,7 +1335,22 @@ body[data-touch="1"] .stat-heal-btn.has-food {
   font-size: 11px;
 }
 
-/* BotW ZL-style Shield + Z-Lock trigger positioned cleanly on the LEFT above the virtual stick */
+/* Sprint toggle: its own button on the right, above the action arc */
+.tb-sprint {
+  color: #6ef2ce;
+  width: 50px;
+  height: 50px;
+  right: calc(24px + env(safe-area-inset-right, 0px));
+  bottom: calc(184px + env(safe-area-inset-bottom, 0px));
+  font-size: 10.5px;
+}
+
+.tb-sprint.is-on {
+  background: rgba(110, 242, 206, 0.34);
+  box-shadow: 0 0 16px rgba(110, 242, 206, 0.55), inset 0 -3px 0 rgba(0, 0, 0, 0.3);
+}
+
+/* Shield + Z-Lock trigger positioned cleanly on the LEFT above the virtual stick */
 .tb-shield {
   color: #82c4fa;
   width: 48px;
@@ -1543,6 +1558,7 @@ body[data-touch="1"] .boss-bar {
   .tb-jump { width: 48px; height: 48px; right: 8px; bottom: 78px; }
   .tb-roll { width: 48px; height: 48px; right: 78px; bottom: 8px; }
   .tb-bow { width: 46px; height: 46px; right: 72px; bottom: 68px; }
+  .tb-sprint { width: 46px; height: 46px; right: calc(18px + env(safe-area-inset-right, 0px)); bottom: calc(166px + env(safe-area-inset-bottom, 0px)); }
 
   .modal-card {
     width: min(94vw, 560px);
