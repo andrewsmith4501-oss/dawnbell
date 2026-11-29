@@ -97,6 +97,41 @@ export class SoundEngine {
     src.stop(t0 + duration + 0.02);
   }
 
+  private rainSrc: AudioBufferSourceNode | null = null;
+  private rainGain: GainNode | null = null;
+
+  /** Steady rain hiss (0 = off .. 1 = downpour). Cheap: one looping filtered noise source. */
+  setRain(level: number): void {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const lv = this.muted ? 0 : Math.max(0, Math.min(1, level));
+    if (!this.rainSrc && lv > 0.01) {
+      const buf = this.getNoise();
+      if (!buf) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = 2400;
+      f.Q.value = 0.6;
+      const g = this.ctx.createGain();
+      g.gain.value = 0;
+      src.connect(f);
+      f.connect(g);
+      g.connect(this.ctx.destination);
+      src.start();
+      this.rainSrc = src;
+      this.rainGain = g;
+    }
+    if (this.rainGain) this.rainGain.gain.setTargetAtTime(lv * 0.06, this.ctx.currentTime, 0.6);
+  }
+
+  playThunder(distance01: number): void {
+    const d = Math.max(0, Math.min(1, distance01));
+    this.noise(1.6 + d, 180 - d * 90, 'lowpass', 0.22 * (1 - d * 0.6));
+    this.tone(48, 1.2, 'sine', 0.08 * (1 - d * 0.5), 30);
+  }
+
   tickAmbience(dt: number, inCombat: boolean): void {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     this.musicTimer -= dt;

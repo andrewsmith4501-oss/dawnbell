@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { toWorld } from './layout';
 import assert from 'node:assert/strict';
 import {
   getTerrainHeight,
@@ -30,11 +31,16 @@ import {
 } from './mechanics';
 
 test('terrain heightfield places Awakening Overlook above valley and Mirror Lake below water', () => {
-  const overlookH = getTerrainHeight(0, 46);
-  const spireH = getTerrainHeight(0, 0);
-  const windPeakH = getTerrainHeight(-46, -22);
-  const lakeH = getTerrainHeight(14, -50);
-  const islandH = getTerrainHeight(2, -58);
+  // These spots are given on the design map; each landmark now stands in its own part of the world
+  const at = (x: number, z: number) => {
+    const w = toWorld(x, z);
+    return getTerrainHeight(w.x, w.z);
+  };
+  const overlookH = at(0, 46);
+  const spireH = at(0, 0);
+  const windPeakH = at(-46, -22);
+  const lakeH = at(14, -50);
+  const islandH = at(2, -58);
 
   assert.ok(overlookH > 5.0 && overlookH < 7.0, `Expected overlook around 6m, got ${overlookH}`);
   assert.ok(spireH > 2.5 && spireH < 4.5, `Expected spire plaza around 3.4m, got ${spireH}`);
@@ -42,10 +48,13 @@ test('terrain heightfield places Awakening Overlook above valley and Mirror Lake
   assert.ok(lakeH < WATER_Y, `Expected lake basin below water (${WATER_Y}), got ${lakeH}`);
   assert.ok(islandH > WATER_Y + 2, `Expected Shrine of Stillness island above water, got ${islandH}`);
 
-  const normal = getTerrainNormal(0, 46);
+  const ow = toWorld(0, 46);
+  const normal = getTerrainNormal(ow.x, ow.z);
   assert.ok(normal.y > 0.9, 'Awakening overlook should be walkable flat ground');
-  assert.equal(getBiomeAt(14, -50), 'lake');
-  assert.equal(getRegionName(0, 0), 'The Dawnbell Spire');
+  const lw = toWorld(14, -50);
+  assert.equal(getBiomeAt(lw.x, lw.z), 'lake');
+  const sw = toWorld(0, 0);
+  assert.equal(getRegionName(sw.x, sw.z), 'The Dawnbell Spire');
 });
 
 test('stamina drains during sprint/climb/glide, locks on exhaustion, and recovers on ground', () => {

@@ -24,7 +24,7 @@ export function setupChronicle(saga: SagaSystem): void {
 
   saga.objectiveFn = () => {
     const F = saga.F;
-    if (!F.met_town && !F.quest && !F.ch2) return 'Follow the road east out of Whisperwood to the town of Brackenford';
+    if (!F.met_town && !F.quest && !F.ch2) return 'Follow the road past the Dawnbell Spire and on east to the town of Brackenford';
     if (!F.quest) return 'Speak with Captain Venn outside the Hall of Wardens (east of town)';
     if (!F.boss_done) {
       if (F.courage && F.craft && F.kindness) return F.hall_open ? 'Enter the Hall of Wardens and face the trial' : 'Bring all three tokens to Captain Venn';
@@ -42,7 +42,7 @@ export function setupChronicle(saga: SagaSystem): void {
       return 'Open the great door in the Pillar Hall with the Belfry Key';
     }
     if (!F.ch3) return 'Report to Captain Venn in the Hall of Wardens';
-    if (!F.mw_done) return 'Cross the Gloaming Fen (far north-west, past Highland Lookout) and climb Mirewatch Tower';
+    if (!F.mw_done) return 'Travel north-west past the Druidic Stone Circle to the Gloaming Fen, and climb Mirewatch Tower';
     if (!F.ch4) return 'Report to Captain Venn in the Hall of Wardens';
     if (!F.coast_seen) return 'Follow the coast road to Port Gullhaven and find out what is in the royal crates';
     if (!F.gl_open) return 'Ask around Port Gullhaven about the royal crates and the dark lighthouse';
@@ -51,6 +51,41 @@ export function setupChronicle(saga: SagaSystem): void {
     if (!F.gl_bk) return 'Swim across the cistern and find the Gull Key';
     if (!F.shard4) return 'Climb to the lamp room and relight the Gullrock Light';
     return 'Tell Captain Venn about the ship with no lamps';
+  };
+
+  // A marker for the map and a distance for the objective line, so long journeys always have a heading
+  const spot = (id: string, name: string) => {
+    const sp = saga.spots.find((s) => s.id === id);
+    return sp ? { x: sp.x, z: sp.z, name } : null;
+  };
+  const npc = (id: string, name: string, door?: string) => {
+    const n = saga.npcs.find((s) => s.id === id);
+    if (n && n.x < 40000) return { x: n.x, z: n.z, name };
+    return door ? spot(door, name) : null;
+  };
+  saga.targetFn = () => {
+    const F = saga.F;
+    if (!F.met_town && !F.quest && !F.ch2) return { x: 26, z: 22, name: 'Brackenford' };
+    if (!F.quest) return npc('venn', 'Captain Venn');
+    if (!F.boss_done) {
+      if (F.courage && F.craft && F.kindness) return F.hall_open ? spot('door_hall', 'Hall of Wardens') : npc('venn', 'Captain Venn');
+      if (!F.courage) return spot('door_inn', 'The Rusty Kettle');
+      if (!F.craft) {
+        if (!F.odo_asked || ((F.ore as number) || 0) >= 3) return npc('odo', 'Odo the smith');
+        const ores = saga.spots.filter((s) => s.id.startsWith('ore_') && s.shown());
+        return ores.length ? { x: ores[0].x, z: ores[0].z, name: 'Old Quarry ore' } : spot('ore_0', 'Old Quarry');
+      }
+      if (!F.kindness) return F.bell ? spot('door_chapel', 'Chapel of the Dawn') : F.bell_quest ? npc('fen_quarry', 'The bell thief') : spot('door_chapel', 'Chapel of the Dawn');
+    }
+    if (!F.ch2) return spot('door_hall', 'Hall of Wardens');
+    if (!F.hd_done) return F.hd_seen ? null : spot('seal_enter', 'The broken Warden seal');
+    if (!F.ch3) return spot('door_hall', 'Hall of Wardens');
+    if (!F.mw_done) return spot('door_mw', 'Mirewatch Tower');
+    if (!F.ch4) return spot('door_hall', 'Hall of Wardens');
+    if (!F.coast_seen) return spot('crate_0', 'Port Gullhaven');
+    if (!F.gl_open) return npc('coralie', 'Port Gullhaven');
+    if (!F.shard4) return spot('door_gl', 'Gullrock Light');
+    return spot('door_hall', 'Hall of Wardens');
   };
 
   saga.journalFn = () => {

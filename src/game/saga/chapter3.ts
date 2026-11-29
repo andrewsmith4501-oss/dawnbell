@@ -2,7 +2,7 @@
 // the Ember Lantern, the Mire Key and the Bogwraith (Corwin).
 import * as THREE from 'three';
 import { addVoxelBox } from '../voxelBuilder';
-import { MIREWATCH, WATER_Y, getTerrainHeight } from '../math';
+import { MIREWATCH, WATER_Y, designTerrainHeight as getTerrainHeight } from '../math';
 import type { SolidCollider } from '../collision';
 import { L, type SagaSystem } from './saga';
 import { TILE, type BuiltRoom, type RoomDef } from './rooms';

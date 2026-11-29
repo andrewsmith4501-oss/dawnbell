@@ -1,6 +1,7 @@
 // Voxel people for the Gallowmark cast (Brackenford, the Fen, the Coast).
 import * as THREE from 'three';
 import { MaterialLibrary, addVoxelBox } from '../voxelBuilder';
+import { assemblePerson } from '../models';
 
 export interface PersonLook {
   skin: string;
@@ -24,10 +25,44 @@ export interface PersonLook {
   stooped?: boolean;
 }
 
+function modelPerson(look: PersonLook): THREE.Group | null {
+  const parts = ['head', 'arms', look.robe ? 'robe' : 'torso', look.robe ? 'feet' : 'legs'];
+  if (look.apron) parts.push('apron');
+  if (look.cloak) parts.push('cloak');
+  const style = look.hairStyle ?? 'short';
+  if (look.hat !== 'hood' && look.hat !== 'helmet') parts.push('hair_' + style);
+  else if (style === 'long' || style === 'braid') parts.push('hair_' + style);
+  if (look.beard) parts.push('beard');
+  if (look.hat && look.hat !== 'none') parts.push('hat_' + look.hat);
+  if (look.prop && look.prop !== 'none') parts.push('prop_' + look.prop);
+  return assemblePerson(parts, {
+    skin: look.skin,
+    hair: look.hair,
+    beard: look.beard,
+    tunic: look.tunic,
+    legs: look.legs,
+    boots: look.boots,
+    belt: look.belt,
+    apron: look.apron,
+    cloak: look.cloak,
+    hat: look.hatColor ?? '#5a4030',
+    hatmetal: look.hatColor ?? '#9aa2ac',
+  });
+}
+
 export function buildPerson(mats: MaterialLibrary, look: PersonLook): THREE.Group {
   const g = new THREE.Group();
   const body = new THREE.Group();
   g.add(body);
+  const model = modelPerson(look);
+  if (model) {
+    body.add(model);
+    let sc = look.scale ?? 1;
+    if (look.child) sc *= 0.68;
+    body.scale.setScalar(sc);
+    if (look.stooped) body.rotation.x = 0.12;
+    return g;
+  }
   const cloth = (c: string) => mats.getMat(c, { roughness: 0.86, pattern: 'cloth' });
   const skin = mats.getMat(look.skin, { roughness: 0.7 });
   const hair = mats.getMat(look.hair, { roughness: 0.82 });

@@ -2,7 +2,7 @@
 // the Belfry Key and Grimhide, the Burrow Beetle.
 import * as THREE from 'three';
 import { addVoxelBox } from '../voxelBuilder';
-import { getTerrainHeight } from '../math';
+import { designTerrainHeight as getTerrainHeight } from '../math';
 import type { SolidCollider } from '../collision';
 import { L, type SagaSystem } from './saga';
 import type { RoomDef } from './rooms';

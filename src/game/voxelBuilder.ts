@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { npcModel, townPiece } from './models';
 
 export interface MaterialLibrary {
   bumpStone: THREE.CanvasTexture;
@@ -354,6 +355,101 @@ export function createMaterialLibrary(maxAnisotropy: number): MaterialLibrary {
 // Shared unit box geometry for crisp zero-overhead voxel assemblies
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 
+/**
+ * Unit box with softly bevelled edges. The bevel is sized for a box that will be scaled to
+ * (w, h, d), so every edge ends up with the same small round-over in world units. Edge and
+ * corner strips carry blended normals, so 44 triangles read as smoothly rounded under light.
+ */
+const bevelCache = new Map<string, THREE.BufferGeometry>();
+let bevelOn = true;
+/** Fast graphics keeps plain boxes (fewer triangles on older phones). */
+export function setBevelledBoxes(on: boolean): void {
+  bevelOn = on;
+}
+export function bevelBoxGeometry(w: number, h: number, d: number): THREE.BufferGeometry {
+  if (!bevelOn) return UNIT_BOX;
+  const r = Math.min(0.045, Math.min(w, h, d) * 0.16);
+  if (r < 0.006) return UNIT_BOX;
+  const q = (v: number) => Math.round(v * 50);
+  const key = `${q(w)},${q(h)},${q(d)}`;
+  let g = bevelCache.get(key);
+  if (g) return g;
+  const ix = r / w, iy = r / h, iz = r / d;
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  const S = 1 / Math.SQRT2;
+  // a point on the bevelled box surface: sign per axis, and which axes are "on the face"
+  const P = (sx: number, sy: number, sz: number, fx: boolean, fy: boolean, fz: boolean) =>
+    [sx * (0.5 - (fx ? 0 : ix)), sy * (0.5 - (fy ? 0 : iy)), sz * (0.5 - (fz ? 0 : iz))];
+  const quad = (a: number[], b: number[], c: number[], e: number[], na: number[], nb: number[], nc: number[], ne: number[]) => {
+    const base = pos.length / 3;
+    for (const [p, n] of [[a, na], [b, nb], [c, nc], [e, ne]]) {
+      pos.push(p[0], p[1], p[2]);
+      nrm.push(n[0], n[1], n[2]);
+      // simple planar UV from the dominant normal axis
+      const ax = Math.abs(n[0]) > Math.abs(n[1]) ? (Math.abs(n[0]) > Math.abs(n[2]) ? 0 : 2) : Math.abs(n[1]) > Math.abs(n[2]) ? 1 : 2;
+      if (ax === 0) uvs.push(p[2] + 0.5, p[1] + 0.5);
+      else if (ax === 1) uvs.push(p[0] + 0.5, p[2] + 0.5);
+      else uvs.push(p[0] + 0.5, p[1] + 0.5);
+    }
+    // orient by the average normal
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    const avg = [na[0] + nb[0] + nc[0], na[1] + nb[1] + nc[1], na[2] + nb[2] + nc[2]];
+    if (cx * avg[0] + cy * avg[1] + cz * avg[2] >= 0) idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    else idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+  };
+  const tri = (a: number[], b: number[], c: number[], na: number[], nb: number[], nc: number[]) => {
+    const base = pos.length / 3;
+    for (const [p, n] of [[a, na], [b, nb], [c, nc]]) {
+      pos.push(p[0], p[1], p[2]);
+      nrm.push(n[0], n[1], n[2]);
+      uvs.push(p[0] + 0.5, p[1] + 0.5);
+    }
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    const avg = [na[0] + nb[0] + nc[0], na[1] + nb[1] + nc[1], na[2] + nb[2] + nc[2]];
+    if (cx * avg[0] + cy * avg[1] + cz * avg[2] >= 0) idx.push(base, base + 1, base + 2);
+    else idx.push(base, base + 2, base + 1);
+  };
+  const N = (x: number, y: number, z: number) => [x, y, z];
+  // 6 faces
+  for (const s of [-1, 1]) {
+    const nx = N(s, 0, 0), ny = N(0, s, 0), nz = N(0, 0, s);
+    quad(P(s, -1, -1, true, false, false), P(s, 1, -1, true, false, false), P(s, 1, 1, true, false, false), P(s, -1, 1, true, false, false), nx, nx, nx, nx);
+    quad(P(-1, s, -1, false, true, false), P(1, s, -1, false, true, false), P(1, s, 1, false, true, false), P(-1, s, 1, false, true, false), ny, ny, ny, ny);
+    quad(P(-1, -1, s, false, false, true), P(1, -1, s, false, false, true), P(1, 1, s, false, false, true), P(-1, 1, s, false, false, true), nz, nz, nz, nz);
+  }
+  // 12 edges (each joins two faces)
+  for (const a of [-1, 1])
+    for (const b of [-1, 1]) {
+      // along x: faces y=a, z=b
+      quad(P(-1, a, b, false, true, false), P(1, a, b, false, true, false), P(1, a, b, false, false, true), P(-1, a, b, false, false, true), N(0, a, 0), N(0, a, 0), N(0, 0, b), N(0, 0, b));
+      // along y: faces x=a, z=b
+      quad(P(a, -1, b, true, false, false), P(a, 1, b, true, false, false), P(a, 1, b, false, false, true), P(a, -1, b, false, false, true), N(a, 0, 0), N(a, 0, 0), N(0, 0, b), N(0, 0, b));
+      // along z: faces x=a, y=b
+      quad(P(a, b, -1, true, false, false), P(a, b, 1, true, false, false), P(a, b, 1, false, true, false), P(a, b, -1, false, true, false), N(a, 0, 0), N(a, 0, 0), N(0, b, 0), N(0, b, 0));
+    }
+  // 8 corners
+  for (const a of [-1, 1])
+    for (const b of [-1, 1])
+      for (const c of [-1, 1]) tri(P(a, b, c, true, false, false), P(a, b, c, false, true, false), P(a, b, c, false, false, true), N(a, 0, 0), N(0, b, 0), N(0, 0, c));
+  void S;
+  g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeBoundingSphere();
+  g.computeBoundingBox();
+  bevelCache.set(key, g);
+  return g;
+}
+
 export function addVoxelBox(
   parent: THREE.Object3D,
   w: number,
@@ -366,7 +462,7 @@ export function addVoxelBox(
   castShadow = true,
   receiveShadow = true
 ): THREE.Mesh {
-  const m = new THREE.Mesh(UNIT_BOX, mat);
+  const m = new THREE.Mesh(bevelBoxGeometry(w, h, d), mat);
   m.scale.set(w, h, d);
   m.position.set(x, y, z);
   m.castShadow = castShadow;
@@ -427,18 +523,18 @@ export function buildWrenHero(mats: MaterialLibrary): HeroRig {
   root.add(body);
 
   // Rich tactile cloth, burnished leather & gilded metal materials for Wren
-  const tun = mats.getMat('#3fb452', { roughness: 0.84, pattern: 'cloth' }).clone();
-  const tunD = mats.getMat('#287a3a', { roughness: 0.86, pattern: 'cloth' }).clone();
-  const hood = mats.getMat('#2d8e48', { roughness: 0.84, pattern: 'cloth' }).clone();
-  const cloak = mats.getMat('#236d37', { roughness: 0.88, pattern: 'cloth' }).clone();
-  const scarf = mats.getMat('#d8a846', { roughness: 0.72, pattern: 'cloth' }).clone();
+  const tun = mats.getMat('#d8c6a0', { roughness: 0.84, pattern: 'cloth' }).clone();
+  const tunD = mats.getMat('#b09a72', { roughness: 0.86, pattern: 'cloth' }).clone();
+  const hood = mats.getMat('#466584', { roughness: 0.84, pattern: 'cloth' }).clone();
+  const cloak = mats.getMat('#3a5674', { roughness: 0.88, pattern: 'cloth' }).clone();
+  const scarf = mats.getMat('#c8743a', { roughness: 0.72, pattern: 'cloth' }).clone();
   const skin = mats.getMat('#f4c79c', { roughness: 0.7 }).clone();
   const hair = mats.getMat('#cc6a28', { roughness: 0.78 }).clone();
   const hairD = mats.getMat('#7c3814', { roughness: 0.82 }).clone();
   const belt = mats.getMat('#6b411e', { roughness: 0.7, bump: 'wood' }).clone();
   const leather = mats.getMat('#8f5d32', { roughness: 0.72, bump: 'wood' }).clone();
   const boot = mats.getMat('#483222', { roughness: 0.8, bump: 'wood' }).clone();
-  const legs = mats.getMat('#dfd3b8', { roughness: 0.86, pattern: 'cloth' }).clone();
+  const legs = mats.getMat('#5e5248', { roughness: 0.86, pattern: 'cloth' }).clone();
   const gold = mats.getMat('#f4ca5c', { roughness: 0.22, metalness: 0.88 }).clone();
   const blade = mats.getMat('#e6edf8', { roughness: 0.16, metalness: 0.92 }).clone();
   const shieldBlue = mats.getMat('#2b5ea8', { roughness: 0.32, metalness: 0.38 }).clone();
@@ -1089,11 +1185,11 @@ export function buildBellShrine(
 
 export function buildCottage(
   mats: MaterialLibrary,
-  opts: { w: number; d: number; roofColor: string; wallColor?: string; hasChimney?: boolean; isSmithy?: boolean }
+  opts: { w: number; d: number; roofColor: string; wallColor?: string; hasChimney?: boolean; isSmithy?: boolean; tall?: boolean }
 ): THREE.Group {
   const g = new THREE.Group();
   const { w, d, roofColor } = opts;
-  const wallH = 2.8;
+  const wallH = opts.tall ? 5.3 : 2.8;
 
   const wall = mats.getMat(opts.wallColor ?? '#efe3c8', { roughness: 0.88, bump: 'stone', pattern: 'stone' });
   const stoneBase = mats.getMat('#8e8b82', { roughness: 0.88, bump: 'stone', pattern: 'stone' });
@@ -1110,6 +1206,26 @@ export function buildCottage(
   const leaf = mats.getMat('#4ca840', { roughness: 0.86 });
   const flowerR = mats.getMat('#f06464', { roughness: 0.7 });
   const flowerY = mats.getMat('#ffd854', { roughness: 0.7 });
+  const barrelWood = mats.getMat('#805028', { roughness: 0.8, bump: 'wood', pattern: 'wood' });
+  const iron = mats.getMat('#3c424e', { roughness: 0.38, metalness: 0.78 });
+  // Blender-made pieces take the game's materials by slot (shingles carry their own pattern)
+  const slots: Record<string, THREE.Material> = {
+    roof: mats.getMat(roofColor, { roughness: 0.8 }),
+    roofDark: mats.getMat(new THREE.Color(roofColor).multiplyScalar(0.82).getHex(), { roughness: 0.84 }),
+    wall,
+    beam,
+    door: doorWood,
+    shutter: shutterWood,
+    glow: winGlow,
+    iron,
+    gold,
+    leaf,
+    flowerR,
+    flowerY,
+    stone: stoneBase,
+    barrel: barrelWood,
+  };
+  const piece = (name: string) => townPiece(name, (sl) => slots[sl]);
 
   // Deep stone foundation skirt (anchors solidly on slopes!) & plaster walls
   addVoxelBox(g, w + 0.34, 1.8, d + 0.34, stoneBase, 0, -0.88, 0);
@@ -1127,9 +1243,15 @@ export function buildCottage(
 
   // Recessed arched-lintel front door + wooden porch awning + stone steps + hanging lantern
   const frontZ = d / 2;
-  addVoxelBox(g, 1.15, 1.85, 0.14, doorWood, 0, 1.42, frontZ + 0.02);
-  addVoxelBox(g, 1.38, 0.2, 0.22, beam, 0, 2.38, frontZ + 0.05);
-  addVoxelBox(g, 0.12, 0.12, 0.08, gold, 0.36, 1.35, frontZ + 0.12);
+  const doorM = piece('door');
+  if (doorM) {
+    doorM.position.set(0, 0.5, frontZ + 0.02);
+    g.add(doorM);
+  } else {
+    addVoxelBox(g, 1.15, 1.85, 0.14, doorWood, 0, 1.42, frontZ + 0.02);
+    addVoxelBox(g, 1.38, 0.2, 0.22, beam, 0, 2.38, frontZ + 0.05);
+    addVoxelBox(g, 0.12, 0.12, 0.08, gold, 0.36, 1.35, frontZ + 0.12);
+  }
   addVoxelBox(g, 1.55, 0.22, 0.78, stoneBase, 0, 0.11, frontZ + 0.36);
   // Small timber porch canopy over front door
   const awning = addVoxelBox(g, 1.75, 0.14, 0.85, roofDark, 0, 2.62, frontZ + 0.42);
@@ -1145,6 +1267,12 @@ export function buildCottage(
     const wg = new THREE.Group();
     wg.position.set(wx, wy, wz);
     wg.rotation.y = rotY;
+    const wm = piece('window');
+    if (wm) {
+      wg.add(wm);
+      g.add(wg);
+      return;
+    }
     addVoxelBox(wg, 0.84, 0.84, 0.12, beam, 0, 0, 0);
     addVoxelBox(wg, 0.64, 0.64, 0.14, winGlow, 0, 0, 0.01, false);
     // Window cross mullions
@@ -1167,36 +1295,79 @@ export function buildCottage(
       addWindow(sx * (w * 0.32), 1.85, frontZ + 0.02, 0);
     }
     addWindow(sx * (w / 2 + 0.02), 1.85, 0, sx > 0 ? Math.PI / 2 : -Math.PI / 2);
+    if (opts.tall) {
+      // Upper floor: three windows across the front, one each side, and a jettied beam
+      addWindow(sx * (w * 0.32), 4.3, frontZ + 0.02, 0);
+      addWindow(sx * (w / 2 + 0.02), 4.3, 0, sx > 0 ? Math.PI / 2 : -Math.PI / 2);
+    }
+  }
+  if (opts.tall) {
+    addWindow(0, 4.3, frontZ + 0.02, 0);
+    addVoxelBox(g, w + 0.3, 0.26, d + 0.3, beam, 0, 3.25, 0);
   }
 
   // Stepped shingled storybook gable roof with ridge beam & decorative gable finials
   const steps = 6;
   const ov = 0.52;
-  for (let i = 0; i < steps; i++) {
+  const roofM = piece('roof');
+  const gableM = roofM && piece('gable');
+  if (roofM && gableM) {
+    // Real pitched roof: eaves hang below the wall top, gables fill the ends
+    const span = d / 2 + ov;
+    const roofH = steps * 0.33 + 0.4;
+    const top = 0.5 + wallH;
+    const base = top - (roofH * ov) / span;
+    roofM.position.set(0, base, 0);
+    roofM.scale.set(w + ov * 2, roofH, d + ov * 2);
+    g.add(roofM);
+    gableM.position.set(0, top, 0);
+    gableM.scale.set(w, (roofH * (d / 2)) / span - 0.04, d);
+    g.add(gableM);
+    const ridgeTop = base + roofH + 0.06;
+    addVoxelBox(g, w + ov * 2 + 0.2, 0.2, 0.3, beam, 0, ridgeTop, 0);
+    for (const sx of [-1, 1]) addVoxelBox(g, 0.2, 0.5, 0.2, beam, sx * (w / 2 + ov + 0.06), ridgeTop + 0.2, 0);
+  }
+  for (let i = 0; i < (roofM && gableM ? 0 : steps); i++) {
     const t = i / steps;
     const dd = (d + ov * 2) * (1 - t * 0.86);
     addVoxelBox(g, w + ov * 2, 0.36, dd, i % 2 === 0 ? roof : roofDark, 0, 0.5 + wallH + 0.16 + i * 0.33, 0);
   }
   const ridgeY = 0.5 + wallH + 0.16 + steps * 0.33;
-  addVoxelBox(g, w + ov * 2 + 0.2, 0.24, 0.44, beam, 0, ridgeY, 0);
-  for (const sx of [-1, 1]) {
-    addVoxelBox(g, 0.22, 0.55, 0.22, beam, sx * (w / 2 + ov), ridgeY + 0.24, 0);
+  if (!(roofM && gableM)) {
+    addVoxelBox(g, w + ov * 2 + 0.2, 0.24, 0.44, beam, 0, ridgeY, 0);
+    for (const sx of [-1, 1]) {
+      addVoxelBox(g, 0.22, 0.55, 0.22, beam, sx * (w / 2 + ov), ridgeY + 0.24, 0);
+    }
   }
 
   // Stacked firewood rack & rain barrel tucked beside cottage wall
-  const barrelWood = mats.getMat('#805028', { roughness: 0.8, bump: 'wood', pattern: 'wood' });
-  const iron = mats.getMat('#3c424e', { roughness: 0.38, metalness: 0.78 });
-  addVoxelBox(g, 0.66, 0.85, 0.66, barrelWood, -w / 2 - 0.45, 0.42, d * 0.28);
-  addVoxelBox(g, 0.7, 0.08, 0.7, iron, -w / 2 - 0.45, 0.22, d * 0.28);
-  addVoxelBox(g, 0.7, 0.08, 0.7, iron, -w / 2 - 0.45, 0.66, d * 0.28);
-  for (let l = 0; l < 3; l++) {
-    addVoxelBox(g, 0.24, 0.22, 0.95, beam, w / 2 + 0.34, 0.14 + l * 0.22, -d * 0.24);
+  const barrelM = piece('barrel');
+  const logsM = piece('logs');
+  if (barrelM && logsM) {
+    barrelM.position.set(-w / 2 - 0.45, 0, d * 0.28);
+    logsM.position.set(w / 2 + 0.4, 0, -d * 0.24);
+    g.add(barrelM, logsM);
+  } else {
+    addVoxelBox(g, 0.66, 0.85, 0.66, barrelWood, -w / 2 - 0.45, 0.42, d * 0.28);
+    addVoxelBox(g, 0.7, 0.08, 0.7, iron, -w / 2 - 0.45, 0.22, d * 0.28);
+    addVoxelBox(g, 0.7, 0.08, 0.7, iron, -w / 2 - 0.45, 0.66, d * 0.28);
+    for (let l = 0; l < 3; l++) {
+      addVoxelBox(g, 0.24, 0.22, 0.95, beam, w / 2 + 0.34, 0.14 + l * 0.22, -d * 0.24);
+    }
   }
 
   if (opts.hasChimney || opts.isSmithy) {
-    addVoxelBox(g, 1.0, 5.1, 1.0, stoneBase, w * 0.32, 2.9, -d * 0.22);
-    addVoxelBox(g, 1.24, 0.26, 1.24, mats.getMat('#5a5854', { bump: 'stone' }), w * 0.32, 5.55, -d * 0.22);
-    addVoxelBox(g, 0.58, 0.42, 0.58, mats.getMat('#b85438', { roughness: 0.8 }), w * 0.32, 5.85, -d * 0.22); // terracotta chimney pot
+    const ch = wallH - 2.8;
+    const chim = piece('chimney');
+    if (chim) {
+      chim.position.set(w * 0.32, 2.9 + ch / 2, -d * 0.22);
+      chim.scale.set(1, (5.1 + ch) / 5.1, 1);
+      g.add(chim);
+    } else {
+    addVoxelBox(g, 1.0, 5.1 + ch, 1.0, stoneBase, w * 0.32, 2.9 + ch / 2, -d * 0.22);
+    addVoxelBox(g, 1.24, 0.26, 1.24, mats.getMat('#5a5854', { bump: 'stone' }), w * 0.32, 5.55 + ch, -d * 0.22);
+    addVoxelBox(g, 0.58, 0.42, 0.58, mats.getMat('#b85438', { roughness: 0.8 }), w * 0.32, 5.85 + ch, -d * 0.22); // terracotta chimney pot
+    }
   }
 
   if (opts.isSmithy) {
@@ -1324,6 +1495,12 @@ export function buildTreasureChest(mats: MaterialLibrary): {
 }
 
 export function buildNpcOdo(mats: MaterialLibrary): THREE.Group {
+  const model = npcModel('elder');
+  if (model) {
+    const wrap = new THREE.Group();
+    wrap.add(model);
+    return wrap;
+  }
   const g = new THREE.Group();
   const tun = mats.getMat('#7e5232', { roughness: 0.84, pattern: 'cloth' });
   const mantle = mats.getMat('#3f6e4c', { roughness: 0.84, pattern: 'cloth' });
@@ -1384,6 +1561,12 @@ export function buildNpcVillager(
   mats: MaterialLibrary,
   role: 'herbalist' | 'blacksmith' | 'merchant' | 'wizard' | 'prospector'
 ): THREE.Group {
+  const model = npcModel(role);
+  if (model) {
+    const wrap = new THREE.Group();
+    wrap.add(model);
+    return wrap;
+  }
   const g = new THREE.Group();
   const isSmith = role === 'blacksmith';
   const isWizard = role === 'wizard';
@@ -1575,6 +1758,13 @@ export function buildSignpost(mats: MaterialLibrary): THREE.Group {
   const stone = mats.getMat('#82858e', { roughness: 0.9, bump: 'stone' });
   const glow = mats.getMat('#ffe28a', { emissive: '#ffae38', emissiveIntensity: 0.9, roughness: 0.2 });
 
+  const sm = townPiece('sign', (sl) => ({ beam: post, door: board } as Record<string, THREE.Material>)[sl]);
+  if (sm) {
+    addVoxelBox(g, 0.48, 0.22, 0.48, stone, 0, 0.11, 0);
+    sm.position.set(-0.3, 0.1, 0);
+    g.add(sm);
+    return g;
+  }
   // Mossy stone base + framed timber signboard + directional arrow + mini hanging charm
   addVoxelBox(g, 0.48, 0.22, 0.48, stone, 0, 0.11, 0);
   addVoxelBox(g, 0.18, 1.55, 0.18, post, 0, 0.85, 0);
@@ -1599,6 +1789,13 @@ export function buildWell(mats: MaterialLibrary): THREE.Group {
   const roof = mats.getMat('#a44436', { roughness: 0.78, pattern: 'roof' });
   const rope = mats.getMat('#d8be84', { roughness: 0.9 });
   const water = mats.getMat('#2a76b4', { roughness: 0.16, metalness: 0.24 });
+  const wm = townPiece('well', (sl) => ({ stone, beam: wood, roof: mats.getMat('#a44436', { roughness: 0.78 }), rope, water, barrel: wood } as Record<string, THREE.Material>)[sl]);
+  if (wm) {
+    addVoxelBox(g, 1.72, 1.0, 1.72, stone, 0, -0.49, 0);
+    wm.scale.setScalar(0.86);
+    g.add(wm);
+    return g;
+  }
 
   // Stone wall + deep anchor plinth + coping rim (strictly non-overlapping corners)
   addVoxelBox(g, 1.72, 1.0, 1.72, stone, 0, -0.49, 0);
@@ -1629,6 +1826,23 @@ export function buildMarketStall(mats: MaterialLibrary, awningColor = '#d64838')
   const woodL = mats.getMat('#b6804a', { roughness: 0.78, bump: 'wood', pattern: 'wood' });
   const awningR = mats.getMat(awningColor, { roughness: 0.82, pattern: 'cloth' });
   const awningW = mats.getMat('#f6eedc', { roughness: 0.84, pattern: 'cloth' });
+  const stallM = townPiece('stall', (sl) =>
+    (({
+      beam: wood,
+      door: woodL,
+      awning: awningR,
+      cloth: awningW,
+      barrel: wood,
+      flowerR: mats.getMat('#e84a3a', { roughness: 0.6 }),
+      flowerY: mats.getMat('#f4c852', { roughness: 0.6 }),
+      leaf: mats.getMat('#68c448', { roughness: 0.6 }),
+    }) as Record<string, THREE.Material>)[sl]
+  );
+  if (stallM) {
+    stallM.position.z = -0.4;
+    g.add(stallM);
+    return g;
+  }
 
   addVoxelBox(g, 2.5, 0.85, 1.25, wood, 0, 0.42, 0);
   addVoxelBox(g, 2.66, 0.12, 1.38, woodL, 0, 0.9, 0);

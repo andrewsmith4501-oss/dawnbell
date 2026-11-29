@@ -1,5 +1,6 @@
 import './styles.css';
 import { DawnbellEngine } from './game/engine';
+import { preloadModels } from './game/models';
 import { createDefaultKeybinds, loadKeybinds } from './game/keybinds';
 import type { ChapterId } from './game/story';
 import { GameHud } from './ui/hud';
@@ -48,18 +49,24 @@ const hud = new GameHud(uiMount, {
   onTouchTap: (action) => engine?.triggerTouchTap(action),
 });
 
-engine = new DawnbellEngine(canvasMount, (snap) => {
-  hud.render(snap);
-});
-if (new URLSearchParams(window.location.search).has('debug')) (window as unknown as { __db: unknown }).__db = engine;
-engine.setPadMenuHandler((ev) => hud.handleGamepadMenu(ev));
+function boot(): void {
+  const eng = new DawnbellEngine(canvasMount, (snap) => {
+    hud.render(snap);
+  });
+  engine = eng;
+  if (new URLSearchParams(window.location.search).has('debug')) (window as unknown as { __db: unknown }).__db = eng;
+  eng.setPadMenuHandler((ev) => hud.handleGamepadMenu(ev));
 
-// Support ?autostart=1 (& optional ?chapter=2|3) for instant unobstructed gameplay boot
-const params = new URLSearchParams(window.location.search);
-if (params.get('autostart') === '1') {
-  const chParam = Number(params.get('chapter'));
-  engine.startNewGame(1, true, chParam >= 2 && chParam <= 4 ? chParam : 1);
+  // Support ?autostart=1 (& optional ?chapter=2|3) for instant unobstructed gameplay boot
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('autostart') === '1') {
+    const chParam = Number(params.get('chapter'));
+    eng.startNewGame(1, true, chParam >= 2 && chParam <= 4 ? chParam : 1);
+  }
 }
+
+// Fetch the Blender-made models first (a few seconds at most) so the world is built with them
+preloadModels(8000).then(boot, boot);
 
 window.addEventListener('beforeunload', () => {
   engine?.dispose();

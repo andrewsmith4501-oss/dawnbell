@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import { loadModel, loadedModel, markRest, applyWrenModel, setTownPieces } from './models';
+import { createGear, loadGear, equippedWeapon, wearWeapon, addWeapon, dropWeapon as dropGearWeapon, cook, eat, tickBuffs, weaponDrop, WEAPONS, INGREDIENTS, DISH_BY_ID, DISHES, type GearState, type DishId, type WeaponId, type IngredientId } from './gear';
+import { GearWorld } from './gearWorld';
+import { Hearthstag, SEAT_Y } from './mount';
+import { Weather, PrecipFx, precipFor, temperatureAt, type Precip, type WeatherKind } from './weather';
+import { sampleWorldPoint as sampleWP, type WorldPoint } from './math';
+import { Satchel } from '../ui/satchel';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   WATER_Y,
@@ -10,8 +17,17 @@ import {
   getTerrainHeight,
   getTerrainNormal,
   getRegionName,
+  getRoadFactor,
   inPocket,
+  POCKET_X,
 } from './math';
+import { REGIONS, toWorld, designRegion, regionToDesign, regionToWorld, regionScale, worldR, type RegionDef } from './layout';
+import { TerrainStreamer, STREAM_TIERS } from './terrainStream';
+import { FloraStreamer, FLORA_TIERS, swapBoxFlora, floraGeometry } from './floraStream';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { PoiStreamer } from './poiStream';
+import { POIS } from './poiLayout';
+import { WATER_SHEET } from './world';
 import { SagaSystem, type SagaChoice, type JournalEntry } from './saga/saga';
 import { setupChapterOne } from './saga/chapter1';
 import { setupChapterTwo } from './saga/chapter2';
@@ -57,6 +73,7 @@ import {
   MaterialLibrary,
   createMaterialLibrary,
   buildWrenHero,
+  setBevelledBoxes,
   buildPipCompanion,
   buildBombMesh,
   buildFrostrisePillar,
@@ -110,6 +127,7 @@ import {
   igniteDawnBrazier,
   countSolvedPuzzles,
   isPuzzleSolved,
+  PUZZLE_DEFS,
 } from './puzzles';
 
 export type GameState = 'title' | 'playing' | 'paused' | 'gameover';
@@ -161,6 +179,9 @@ export interface HudSnapshot {
   chapterRoman: string;
   chapterTitle: string;
   activeObjective: string;
+  /** Where the current objective is in the world, for the map marker (null indoors or when unknown) */
+  questTarget: { x: number; z: number; name: string; dist: number } | null;
+  wardenStones: { read: number; total: number };
   sideQuests: SideQuestState;
   puzzles: PuzzleState;
   dawnLampUnlocked: boolean;
@@ -177,6 +198,8 @@ export interface HudSnapshot {
   dialogueChoices: Array<{ label: string; disabled: boolean }> | null;
   dialogueChoiceIndex: number;
   sagaJournal: { main: JournalEntry[]; side: JournalEntry[] };
+  /** Hamlets found out in the wide world (each one becomes a warp point) */
+  discoveredPlaces: Array<{ id: string; name: string }>;
   indoors: boolean;
 }
 
@@ -270,6 +293,8 @@ function detectSoftwareGl(): boolean {
 }
 
 export class DawnbellEngine {
+  /** Per-frame bone syncs for Blender-made skinned models */
+  readonly modelSyncs: (() => void)[] = [];
   private readonly mountEl: HTMLElement;
   private readonly onHudUpdate: (snap: HudSnapshot) => void;
 
@@ -318,6 +343,49 @@ export class DawnbellEngine {
   private dialogueChoiceIndex = 0;
   private choiceNavLatch = false;
   private saga!: SagaSystem;
+  private terrain!: TerrainStreamer;
+  private flora!: FloraStreamer;
+  private gear: GearState = createGear();
+  private gearWorld!: GearWorld;
+  private satchel!: Satchel;
+  private satchelOpen = false;
+  private weather = new Weather();
+  private precipFx = new PrecipFx();
+  private precip: Precip = 'none';
+  private tempLevel = 0;
+  private tempTimer = 0;
+  private tempHurtTimer = 0;
+  private tempWarned = 0;
+  private biomeTimer = 0;
+  private hereBiome = 'meadow';
+  private hereH = 0;
+  private hereRegion = 0;
+  private lightningTimer = 9;
+  private lightningBolt: THREE.LineSegments | null = null;
+  private boltLife = 0;
+  private strikeAt: { x: number; z: number; t: number; onPlayer: boolean } | null = null;
+  private slipTimer = 0;
+  private slipWarned = false;
+  private stag: Hearthstag | null = null;
+  private riding = false;
+  private taming = 0;
+  private spurs = 3;
+  private spurTimer = 0;
+  private gallopTimer = 0;
+  private stagSaved: { tamed: boolean; x: number; z: number } | null = null;
+  private packFullToast = 0;
+  private pois!: PoiStreamer;
+  private streamTier: 'low' | 'medium' | 'high' | '' = '';
+  /** Saga content is written in design-map coordinates: these groups carry it to the real world. */
+  private sagaRegionGroups = new Map<string, THREE.Group>();
+  private sagaDesignColliders: SolidCollider[] = [];
+  private sagaColliderMirrors = new Map<SolidCollider, { m: SolidCollider; r: RegionDef | null }>();
+  private lastDryPos = { x: 0, z: 46 };
+  private roadTipShown = false;
+  /** Hamlets the player has walked into (warp points) */
+  private discovered = new Set<string>();
+  private discoverTimer = 0;
+  private viewFar = 900;
   private lastWorldPos = { x: 0, z: 46 };
   private lastEnemyCb: EnemyUpdateCallbacks | null = null;
   private indoorBlend = 0;
@@ -422,8 +490,35 @@ export class DawnbellEngine {
     this.gfx.resize(this.mountEl.clientWidth || window.innerWidth, Math.max(1, this.mountEl.clientHeight || window.innerHeight), true);
     this.gfx.apply();
 
-    this.input.attach(this.renderer.domElement, () => this.gameState === 'playing' && !this.mapOpen && !this.dialogue);
+    this.input.attach(this.renderer.domElement, () => this.gameState === 'playing' && !this.mapOpen && !this.dialogue && !this.satchelOpen);
     window.addEventListener('resize', this.onResizeBound);
+    this.satchel = new Satchel({
+      gear: () => this.gear,
+      apples: () => this.inv.apples,
+      meals: () => this.inv.meals,
+      canOpen: () => this.gameState === 'playing' && !this.mapOpen && !this.dialogue,
+      opened: (open) => {
+        this.satchelOpen = open;
+        if (open && document.pointerLockElement) document.exitPointerLock?.();
+        this.emitHud();
+      },
+      equip: (i) => {
+        if (i >= 0 && i < this.gear.weapons.length) this.gear.equipped = i;
+        this.showWeaponModel();
+        this.audio.playPickup();
+        this.saveProgress();
+      },
+      drop: (i) => {
+        const w = this.gear.weapons[i];
+        if (w && dropGearWeapon(this.gear, i)) {
+          this.gearWorld.dropWeapon(w.id, this.px + Math.sin(this.pYaw) * 1.6, this.py, this.pz + Math.cos(this.pYaw) * 1.6);
+          this.showWeaponModel();
+          this.saveProgress();
+        }
+      },
+      cook: (id) => this.cookDish(id),
+      eat: (id) => this.eatFood(id),
+    });
 
     this.setGameState('title');
     this.running = true;
@@ -485,6 +580,11 @@ export class DawnbellEngine {
           elapsedSeconds: this.elapsedSeconds,
           saga: this.saga.serialize(),
           worldPos: this.lastWorldPos,
+          // 2 = positions are in the full-size world (before: the small design map)
+          worldV: 3,
+          discovered: [...this.discovered],
+          gear: this.gear,
+          stag: this.stag ? { tamed: this.stag.tamed, x: this.stag.x, z: this.stag.z } : this.stagSaved,
         })
       );
     } catch {
@@ -516,9 +616,22 @@ export class DawnbellEngine {
           this.timeOfDay = data.timeOfDay;
         }
         this.saga.load(data.saga);
+        this.gear = loadGear(data.gear);
+        this.stagSaved = data.stag && typeof data.stag.x === 'number' ? { tamed: !!data.stag.tamed, x: data.stag.x, z: data.stag.z } : null;
+        this.placeStag();
+        this.showWeaponModel();
+        this.discovered = new Set(Array.isArray(data.discovered) ? data.discovered : []);
         if (data.worldPos && typeof data.worldPos.x === 'number') {
           data.px = data.worldPos.x;
           data.pz = data.worldPos.z;
+        }
+        // worldV 2 kept the old starting valley in one piece around (8, -4); it is split up now
+        const oldValley = data.worldV === 2 && typeof data.px === 'number' && Math.hypot(data.px - 8, data.pz + 4) < 98;
+        if ((data.worldV === undefined || oldValley) && typeof data.px === 'number' && typeof data.pz === 'number') {
+          // Saved on the old, small map: carry the spot to where that place is now
+          const w = toWorld(data.px, data.pz);
+          data.px = w.x;
+          data.pz = w.z;
         }
         if (typeof data.px === 'number' && typeof data.pz === 'number') {
           this.px = clamp(data.px, -WORLD_PLAY_RADIUS + 8, WORLD_PLAY_RADIUS - 8);
@@ -644,9 +757,9 @@ export class DawnbellEngine {
     this.scene.add(this.sunLight.target);
     this.gfx = new GraphicsPipeline(this.renderer, this.scene, this.camera, this.sunLight, this.isSoftwareGl);
 
-    // Voxel sun orb high in the sky
+    // Sun disc high in the sky
     this.sunOrb = new THREE.Mesh(
-      new THREE.BoxGeometry(8, 8, 8),
+      new THREE.SphereGeometry(4.6, 24, 12),
       new THREE.MeshBasicMaterial({ color: 0xfff3b8 })
     );
     this.scene.add(this.sunOrb);
@@ -655,7 +768,8 @@ export class DawnbellEngine {
   }
 
   private initParticles(): void {
-    const geo = new THREE.BoxGeometry(1, 1, 1);
+    // Soft round motes rather than cubes
+    const geo = new THREE.IcosahedronGeometry(0.62, 1);
     const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.particleMesh = new THREE.InstancedMesh(geo, mat, this.particleCap);
     this.particleMesh.frustumCulled = false;
@@ -799,8 +913,63 @@ export class DawnbellEngine {
   }
 
   private buildAllSceneObjects(): void {
+    setBevelledBoxes(this.gfx.tier !== 'low' && !new URLSearchParams(location.search).has('nobevel'));
+    setTownPieces(this.gfx.tier !== 'low');
     this.world = buildOpenWorld(this.mats);
     this.scene.add(this.world.group);
+    const tier = this.gfx.tier;
+    this.terrain = new TerrainStreamer(this.mats, STREAM_TIERS[tier]);
+    this.scene.add(this.terrain.group);
+    this.flora = new FloraStreamer(this.mats, FLORA_TIERS[tier], this.world.colliders, this.world.grassUniforms);
+    this.gearWorld = new GearWorld((x, z) => this.flora.underBuilding(x, z, 1));
+    this.scene.add(this.gearWorld.group);
+    this.scene.add(this.precipFx.mesh);
+    this.placeStag();
+    loadModel('stag').then(() => this.stag?.build()).catch(() => {});
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyX' && !e.repeat && this.gameState === 'playing' && !this.mapOpen && !this.satchelOpen) this.whistle();
+    });
+    {
+      const wq = new URLSearchParams(location.search).get('weather');
+      if (wq === 'clear' || wq === 'cloudy' || wq === 'rain' || wq === 'storm') {
+        this.weather.force(wq as WeatherKind);
+        this.weather.overcast = wq === 'clear' ? 0 : wq === 'cloudy' ? 0.45 : wq === 'rain' ? 0.75 : 1;
+        this.weather.wet = wq === 'rain' || wq === 'storm' ? 0.9 : 0;
+        this.weather.storm = wq === 'storm' ? 1 : 0;
+      }
+    }
+    this.flora.onModels = (g) => {
+      swapBoxFlora(this.world.group, g, tier === 'high');
+      this.puffClouds(g);
+    };
+    this.scene.add(this.flora.group);
+    this.streamTier = tier;
+    for (const f of PoiStreamer.footprints()) this.flora.addExclusion(f.x, f.z, f.r);
+    this.pois = new PoiStreamer({
+      scene: this.scene,
+      mats: this.mats,
+      world: this.world,
+      chestOpened: (id) => this.inv.chestsOpened.includes(id),
+      spawnEnemy: (spec) => this.enemies.spawn(spec),
+      removeEnemies: (tag) => this.enemies.removeTagged(tag),
+      campCleared: (id) => this.enemies.isCampCleared(id),
+      campWeapon: (id, x, z) => {
+        // one weapon per spot: camps that refill don't pile up a stack of loot
+        if (!this.gearWorld.findWeapon(x, z, 3)) this.gearWorld.dropWeapon(id as WeaponId, x, getTerrainHeight(x, z), z);
+      },
+      inv: () => this.inv,
+      say: (lines, after) => this.enqueueDialogue(lines, after),
+      choose: (speaker, text, options) => this.presentChoice(speaker, text, options),
+      toast: (text, dur) => this.showToast(text, dur ?? 2.6),
+      reward: (r) => this.grantReward(r),
+      particles: (x, y, z, color, count) => this.spawnParticles(x, y, z, color, count, 4),
+      chime: () => this.audio.playPickup(),
+      save: () => this.saveProgress(),
+    });
+    // Build the land around the start so the first frame isn't bare
+    const startW = toWorld(0, 46);
+    this.terrain.update(startW.x, startW.z, 350);
+    this.flora.update(startW.x, startW.z, 250);
     this.stasisHomePositions = this.world.stasisBoulders.map((sb) => ({
       id: sb.id,
       x: sb.x,
@@ -809,14 +978,41 @@ export class DawnbellEngine {
     }));
 
     this.hero = buildWrenHero(this.mats);
+    markRest(this.hero.root);
     this.scene.add(this.hero.root);
+    {
+      const hero = this.hero;
+      loadModel('wren')
+        .then((g) => {
+          const link = applyWrenModel(hero, g);
+          if (link) this.modelSyncs.push(() => link.sync());
+          this.showWeaponModel();
+        })
+        .catch((e) => console.warn('Wren model failed to load; keeping the voxel Wren', e));
+    }
     this.scene.add(this.hero.contactShadow);
 
     this.pip = buildPipCompanion(this.mats);
     this.scene.add(this.pip.root);
 
     this.enemies = new EnemyManager(this.scene, this.mats);
+    // Rustcloak raiders arm themselves from weapons lying about (and drop them when knocked flat)
+    this.enemies.armory = {
+      find: (x, z, r) => this.gearWorld.findWeapon(x, z, r),
+      take: (ref) => this.gearWorld.takeWeapon(ref),
+      model: (id) => (id in WEAPONS ? this.gearWorld.weaponModel(id as WeaponId) : null),
+      drop: (id, x, y, z) => {
+        if (id in WEAPONS) this.gearWorld.dropWeapon(id as WeaponId, x, Math.max(y, getTerrainHeight(x, z)), z);
+      },
+      stats: (id) => {
+        const w = WEAPONS[id as WeaponId];
+        return w ? { damage: w.power >= 2 ? 3 : 2, reach: Math.max(0, w.reach) } : { damage: 1, reach: 0 };
+      },
+    };
     this.enemies.spawnAll();
+    loadModel('enemies')
+      .then((g) => this.enemies.useModels(g))
+      .catch((e) => console.warn('Enemy models failed to load; keeping voxel enemies', e));
     this.initSaga();
 
     this.resetPlayerToOverlook();
@@ -833,26 +1029,55 @@ export class DawnbellEngine {
       else if (k === 'gate' || k === 'win') this.audio.playShrineActivate();
       else if (k === 'boss') this.audio.playTelegraph();
     };
+    // The saga (story chapters) works in design-map coordinates. These helpers carry its positions
+    // to the real world and back, so its regions can sit far apart.
+    const W = (x: number, z: number) => toWorld(x, z);
+    const realScene = this.scene;
+    let sagaGroupPlaced = false;
+    const sagaScene = {
+      add: (...objs: THREE.Object3D[]) => {
+        for (const o of objs) {
+          if (!sagaGroupPlaced) {
+            // The saga's own root group (its contents are moved out region by region each frame)
+            sagaGroupPlaced = true;
+            realScene.add(o);
+          } else this.saga.group.add(o);
+        }
+      },
+      remove: (...objs: THREE.Object3D[]) => {
+        for (const o of objs) o.parent?.remove(o);
+      },
+    } as unknown as THREE.Scene;
     this.saga = new SagaSystem({
       mats: this.mats,
-      scene: this.scene,
-      colliders: this.world.colliders,
+      scene: sagaScene,
+      colliders: this.sagaDesignColliders,
       inv: () => this.inv,
       say: (lines, after) => this.enqueueDialogue(lines, after),
       choose: (speaker, text, options) => this.presentChoice(speaker, text, options),
       toast: (text, dur) => this.showToast(text, dur ?? 3),
       sfx,
       save: () => this.saveProgress(),
-      teleport: (x, y, z, yaw) => this.teleportPlayer(x, y, z, yaw),
-      spawnEnemy: (spec) => this.enemies.spawn(spec),
+      teleport: (x, y, z, yaw) => {
+        const w = W(x, z);
+        this.teleportPlayer(w.x, y, w.z, yaw);
+      },
+      spawnEnemy: (spec) => this.enemies.spawn({ ...spec, ...W(spec.x, spec.z) }),
       removeEnemies: (tag) => this.enemies.removeTagged(tag),
-      particles: (x, y, z, c, n, sp) => this.spawnParticles(x, y, z, c, n, sp ?? 5),
+      particles: (x, y, z, c, n, sp) => {
+        const w = W(x, z);
+        this.spawnParticles(w.x, y, w.z, c, n, sp ?? 5);
+      },
       shake: (a) => (this.trauma = Math.min(1, this.trauma + a)),
-      player: () => ({ x: this.px, y: this.py, z: this.pz, yaw: this.pYaw }),
+      player: () => {
+        const d = this.playerDesignPos();
+        return { x: d.x, y: this.py, z: d.z, yaw: this.pYaw };
+      },
       movePlayer: (x, y, z) => {
-        this.px = x;
+        const w = W(x, z);
+        this.px = w.x;
         this.py = y;
-        this.pz = z;
+        this.pz = w.z;
         this.pvx = 0;
         this.pvy = 0;
         this.pvz = 0;
@@ -860,7 +1085,8 @@ export class DawnbellEngine {
         this.climbing = false;
       },
       hurt: (dmg, fx, fz) => {
-        if (this.invulnTimer <= 0) this.takeDamage(dmg, fx, fz);
+        const w = W(fx, fz);
+        if (this.invulnTimer <= 0) this.takeDamage(dmg, w.x, w.z);
       },
       enemiesTagged: (tag) => this.enemies.enemies.filter((e) => (tag === '*' || e.tag === tag) && !e.dead && e.state !== 'ko'),
       killEnemy: (e) => {
@@ -887,6 +1113,163 @@ export class DawnbellEngine {
     setupChapterThree(this.saga);
     setupChapterFour(this.saga);
     setupChronicle(this.saga);
+    this.syncSagaToWorld();
+  }
+
+  /** Marks, arrows, apples or a Heartstone from the wide world (bounties, stones, traders). */
+  private grantReward(r: { marks?: number; arrows?: number; apples?: number; heart?: boolean }): void {
+    this.inv.marks += r.marks ?? 0;
+    this.inv.arrows += r.arrows ?? 0;
+    this.inv.apples += r.apples ?? 0;
+    if (r.heart) {
+      this.inv.maxHp += 2;
+      this.inv.hp = this.inv.maxHp;
+    }
+    this.audio.playChestOpen();
+    this.emitHud();
+  }
+
+  private questTargetWorld(): HudSnapshot['questTarget'] {
+    if (inPocket(this.px)) return null;
+    const t = this.saga?.targetFn();
+    if (!t || t.x > POCKET_X) return null;
+    const w = toWorld(t.x, t.z);
+    return { x: w.x, z: w.z, name: t.name, dist: Math.hypot(w.x - this.px, w.z - this.pz) };
+  }
+
+  /** The player's position on the design map, or far away when out in the wide world. */
+  private playerDesignPos(): { x: number; z: number } {
+    if (this.px > POCKET_X) return { x: this.px, z: this.pz };
+    for (const r of REGIONS) {
+      if (Math.hypot(this.px - r.wx, this.pz - r.wz) <= worldR(r)) return regionToDesign(r, this.px, this.pz);
+    }
+    return { x: -1e6, z: -1e6 };
+  }
+
+  private sagaGroupFor(r: RegionDef | null): THREE.Group {
+    const id = r ? r.id : 'pocket';
+    let g = this.sagaRegionGroups.get(id);
+    if (!g) {
+      g = new THREE.Group();
+      g.name = 'saga-' + id;
+      if (r) {
+        // The group maps design positions to the world; a spread-out region also scales the
+        // gaps (each child is scaled back so its own size is unchanged, see syncSagaToWorld)
+        const k = regionScale(r);
+        g.position.set(r.wx - r.cx * k, 0, r.wz - r.cz * k);
+        g.scale.set(k, 1, k);
+      }
+      this.scene.add(g);
+      this.sagaRegionGroups.set(id, g);
+    }
+    return g;
+  }
+
+  /** Move newly added saga objects into their region, and mirror saga colliders into the world. */
+  private syncSagaToWorld(): void {
+    const sg = this.saga.group;
+    while (sg.children.length > 0) {
+      const o = sg.children[0];
+      let x = o.position.x;
+      let z = o.position.z;
+      if (Math.abs(x) < 1e-6 && Math.abs(z) < 1e-6) {
+        const box = new THREE.Box3().setFromObject(o);
+        if (!box.isEmpty()) {
+          x = (box.min.x + box.max.x) * 0.5;
+          z = (box.min.z + box.max.z) * 0.5;
+        }
+      }
+      const reg = x > POCKET_X ? null : designRegion(x, z);
+      const k = reg ? regionScale(reg) : 1;
+      if (k !== 1) {
+        // Containers built at the origin are re-centred so they spread as one piece
+        if (Math.abs(o.position.x) < 1e-6 && Math.abs(o.position.z) < 1e-6 && o.children.length > 0) {
+          for (const c of o.children) {
+            c.position.x -= x;
+            c.position.z -= z;
+          }
+          o.position.x = x;
+          o.position.z = z;
+        }
+        o.scale.x /= k;
+        o.scale.z /= k;
+      }
+      this.sagaGroupFor(reg).add(o);
+    }
+    const D = this.sagaDesignColliders;
+    for (let i = 0; i < D.length; i++) {
+      const d = D[i];
+      let e = this.sagaColliderMirrors.get(d);
+      if (!e) {
+        const r = d.x > POCKET_X ? null : designRegion(d.x, d.z);
+        e = { m: { ...d }, r };
+        this.sagaColliderMirrors.set(d, e);
+        this.world.colliders.push(e.m);
+      }
+      const m = e.m;
+      if (e.r) {
+        const w = regionToWorld(e.r, d.x, d.z);
+        m.x = w.x;
+        m.z = w.z;
+      } else {
+        m.x = d.x;
+        m.z = d.z;
+      }
+      m.minY = d.minY;
+      m.maxY = d.maxY;
+      m.halfX = d.halfX;
+      m.halfZ = d.halfZ;
+      m.rotY = d.rotY;
+      m.ramp = d.ramp;
+      m.active = d.active;
+      m.climbable = d.climbable;
+      m.stepUp = d.stepUp;
+    }
+    if (this.sagaColliderMirrors.size > D.length) {
+      const live = new Set(D);
+      for (const [d, e] of this.sagaColliderMirrors) {
+        if (live.has(d)) continue;
+        this.sagaColliderMirrors.delete(d);
+        const i = this.world.colliders.indexOf(e.m);
+        if (i >= 0) this.world.colliders.splice(i, 1);
+      }
+    }
+  }
+
+  /** Stream land and plants around the camera's focus and keep the sky, sea and fog with it. */
+  private updateStreaming(fx: number, fz: number, budgetMs: number): void {
+    const tier = this.gfx.tier;
+    if (tier !== this.streamTier) {
+      this.streamTier = tier;
+      this.terrain.setSettings(STREAM_TIERS[tier]);
+      this.flora.reset(FLORA_TIERS[tier]);
+    }
+    const indoor = inPocket(fx);
+    this.terrain.group.visible = !indoor;
+    this.flora.group.visible = !indoor;
+    if (!indoor) {
+      if (this.enemies) this.pois.update(fx, fz, 1 / 60);
+      const left = this.terrain.update(fx, fz, budgetMs);
+      this.flora.update(fx, fz, left > 4 ? budgetMs * 0.25 : budgetMs * 0.6);
+    }
+    // How far we can see: the coarse land reaches farRadius
+    this.viewFar = STREAM_TIERS[tier].farRadius;
+    const cam = this.camera.position;
+    const far = this.viewFar + 160;
+    if (Math.abs(this.camera.far - far) > 1) {
+      this.camera.far = far;
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.skyDomeMesh) {
+      this.skyDomeMesh.position.set(cam.x, 0, cam.z);
+      const sc = (far * 0.92) / 430;
+      this.skyDomeMesh.scale.setScalar(sc);
+    }
+    this.world.starsMesh.position.set(cam.x, 0, cam.z);
+    this.world.firefliesMesh.position.set(Math.round(fx / 64) * 64, 0, Math.round(fz / 64) * 64);
+    const snap = 48;
+    this.world.waterMesh.position.set(Math.round(cam.x / snap) * snap, WATER_Y, Math.round(cam.z / snap) * snap);
+    this.world.waterMesh.scale.setScalar(Math.max(1, (far * 2.1) / WATER_SHEET));
   }
 
   private skyDomeMesh: THREE.Object3D | null = null;
@@ -897,6 +1280,7 @@ export class DawnbellEngine {
         if (!this.skyDomeMesh && mat && (mat as THREE.ShaderMaterial).uniforms?.uZenith) this.skyDomeMesh = o;
       });
     }
+    this.syncSagaToWorld();
     const indoor = inPocket(this.px);
     if (this.skyDomeMesh) this.skyDomeMesh.visible = !indoor;
     this.sunOrb.visible = !indoor;
@@ -915,7 +1299,8 @@ export class DawnbellEngine {
       this.hemiLight.intensity = Math.min(this.hemiLight.intensity, 0.62);
     } else {
       // Regional moods: the Gloaming Fen is always at dusk, the coast is bright and salty
-      const fen = 1 - THREE.MathUtils.smoothstep(Math.hypot(this.px + 104, this.pz + 80), 26, 50);
+      const fenC = toWorld(-104, -80);
+      const fen = 1 - THREE.MathUtils.smoothstep(Math.hypot(this.px - fenC.x, this.pz - fenC.z), 26, 50);
       if (fen > 0.001) {
         const k = Math.min(1, Math.min(1, dt * 6.5) * fen * 1.4);
         if (this.scene.fog instanceof THREE.Fog) {
@@ -950,8 +1335,9 @@ export class DawnbellEngine {
   }
 
   private resetPlayerToOverlook(): void {
-    this.px = 0;
-    this.pz = 46;
+    const start = toWorld(0, 46);
+    this.px = start.x;
+    this.pz = start.z;
     this.py = getTerrainHeight(this.px, this.pz);
     this.pvx = 0;
     this.pvy = 0;
@@ -981,6 +1367,12 @@ export class DawnbellEngine {
   startNewGame(startChapter: ChapterId = 1, skipIntroDialogue = false, sagaSkip = 1): void {
     this.audio.unlock();
     this.inv = createInitialInventory();
+    this.gear = createGear();
+    this.gearWorld?.reset();
+    this.stagSaved = null;
+    this.riding = false;
+    this.placeStag();
+    this.showWeaponModel();
     this.story = createStoryState(startChapter);
     this.sideQuests = createSideQuestState();
     this.puzzles = createPuzzleState();
@@ -1086,6 +1478,8 @@ export class DawnbellEngine {
     }
 
     this.enemies.spawnAll();
+    this.pois.resetProgress();
+    this.discovered.clear();
     this.resetPlayerToOverlook();
     this.saga.load({});
     if (sagaSkip > 1) applySkip(this.saga.F, sagaSkip);
@@ -1280,7 +1674,7 @@ export class DawnbellEngine {
     if (this.gameState !== 'playing') return;
     const lm = LANDMARKS.find((l) => l.id === landmarkId);
     if (!lm) return;
-    const allowed = Boolean(lm.fastTravel) || lm.id === 'overlook' || this.inv.shrinesActivated.includes(lm.id);
+    const allowed = Boolean(lm.fastTravel) || lm.id === 'overlook' || this.inv.shrinesActivated.includes(lm.id) || this.discovered.has(lm.id);
     if (!allowed) {
       this.showToast('Awaken this Bell Shrine first to unlock Fast Travel!', 2.4);
       return;
@@ -1300,6 +1694,8 @@ export class DawnbellEngine {
       dwarven_quarry: [-7, 0],
       ashen_wilds: [-10, 14],
     };
+    const poi = POIS.find((p) => p.id === lm.id);
+    if (poi) safeOffsets[lm.id] = [Math.sin(poi.rot) * 9, Math.cos(poi.rot) * 9];
     const [ox, oz] = safeOffsets[lm.id] ?? [0, 4.2];
     this.px = lm.x + ox;
     this.pz = lm.z + oz;
@@ -1410,6 +1806,29 @@ export class DawnbellEngine {
     }
   }
 
+  /** Turn the block clouds into soft rounded puffs made from the Blender foliage blob. */
+  private puffClouds(g: GLTF): void {
+    const src = floraGeometry(g, 'lowC', true);
+    if (!src) return;
+    const geo = src.clone();
+    geo.deleteAttribute('color');
+    geo.scale(1 / 2.9, 1 / 1.7, 1 / 2.9);
+    geo.computeBoundingSphere();
+    const top = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, emissive: 0xdfe9f6, emissiveIntensity: 0.38, transparent: true, opacity: 0.94, fog: true });
+    const under = new THREE.MeshStandardMaterial({ color: 0xd2deee, roughness: 1, emissive: 0xb8c8de, emissiveIntensity: 0.3, transparent: true, opacity: 0.92, fog: true });
+    for (const cg of this.world.cloudsGroup.children) {
+      cg.children.forEach((c, i) => {
+        const m = c as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.geometry = geo;
+        m.material = i === 0 ? under : top;
+        m.scale.multiplyScalar(1.25);
+        m.scale.y *= 1.6;
+        m.rotation.y = i * 1.3;
+      });
+    }
+  }
+
   private readonly tick = (): void => {
     if (!this.running) return;
     const now = performance.now();
@@ -1417,6 +1836,7 @@ export class DawnbellEngine {
     this.lastTime = now;
 
     this.stepFrame(realDt);
+    for (const f of this.modelSyncs) f();
     this.gfx.render(realDt);
 
     if (this.isSoftwareGl) {
@@ -1447,6 +1867,13 @@ export class DawnbellEngine {
           rawButton: inp.padJustPressedButton ?? undefined,
         });
       }
+    }
+
+    if (this.satchelOpen) {
+      if (this.gameState !== 'playing') this.satchel.close();
+      this.updateParticles(realDt);
+      this.satchel.updateChip(true);
+      return;
     }
 
     // Handle global Pause / Map / Journal / Dialogue dismissals
@@ -1498,6 +1925,10 @@ export class DawnbellEngine {
     // World ambient animations (water ripples, drifting clouds, sunbeams, wind ribbons, shrine crystals, campfires, spire bell)
     this.updateWorldAmbience(realDt);
     this.applyIndoorAtmosphere(realDt);
+    {
+      const focusTitle = this.gameState === 'title';
+      this.updateStreaming(focusTitle ? this.camera.position.x : this.px, focusTitle ? this.camera.position.z : this.pz, this.gameState === 'playing' ? 5 : 12);
+    }
 
     if (this.gameState === 'title') {
       this.updateTitleCamera(realDt);
@@ -1518,6 +1949,7 @@ export class DawnbellEngine {
     }
 
     this.elapsedSeconds += realDt;
+    this.updateWeather(realDt);
     if (this.regionBannerTimer > 0) this.regionBannerTimer = Math.max(0, this.regionBannerTimer - realDt);
     if (this.toastTimer > 0) {
       this.toastTimer = Math.max(0, this.toastTimer - realDt);
@@ -1563,7 +1995,9 @@ export class DawnbellEngine {
     }
 
     // 3. Quick Heal
-    if (inp.healPressed) {
+    if (inp.healPressed && this.inv.hp < this.inv.maxHp && this.bestDish()) {
+      this.eatFood(this.bestDish()!);
+    } else if (inp.healPressed) {
       const healRes = consumeHealingItem(this.inv);
       if (healRes.healed > 0) {
         this.inv = healRes.inv;
@@ -1650,7 +2084,23 @@ export class DawnbellEngine {
     this.updateStillstoneBoulders(simDt, enemyCallbacks);
     this.updatePickupsAndInteractions(realDt, inp);
     this.saga.update(realDt);
-    if (!inPocket(this.px)) this.lastWorldPos = { x: this.px, z: this.pz };
+    this.discoverTimer -= realDt;
+    if (this.discoverTimer <= 0 && !inPocket(this.px)) {
+      this.discoverTimer = 0.5;
+      for (const p of POIS) {
+        if (p.kind !== 'hamlet' || this.discovered.has(p.id)) continue;
+        if (Math.hypot(p.x - this.px, p.z - this.pz) < 22) {
+          this.discovered.add(p.id);
+          this.showToast(`Discovered ${p.name}! You can warp here from the map.`, 3.4);
+          this.audio.playShrineActivate();
+          this.saveProgress();
+        }
+      }
+    }
+    if (!inPocket(this.px)) {
+      this.lastWorldPos = { x: this.px, z: this.pz };
+      if (this.grounded && !this.swimming && getTerrainHeight(this.px, this.pz) > WATER_Y + 0.4) this.lastDryPos = { x: this.px, z: this.pz };
+    }
     this.updateParticles(realDt);
 
     // 8. Visuals, Pip Companion, Camera & Region Check
@@ -1689,6 +2139,8 @@ export class DawnbellEngine {
       if (this.comboResetTimer === 0) this.comboStep = 1;
     }
     if (this.dodgeTimer > 0) this.dodgeTimer = Math.max(0, this.dodgeTimer - realDt);
+
+    if (this.riding && this.stag) return this.updateRiding(realDt, inp);
 
     // Bow Aiming (Right Click / B / RT)
     const wantAim = inp.aimHeld && !this.climbing && !this.swimming && this.inv.arrows > 0;
@@ -1740,7 +2192,7 @@ export class DawnbellEngine {
         this.spinChargeTime += realDt;
       } else {
         if (this.spinChargeTime >= 0.55 && !this.stamina.exhausted) {
-          this.stamina = stepStamina(this.stamina, 'sprint', 0.9, true);
+          this.stamina = this.buffStamina(stepStamina(this.stamina, 'sprint', 0.9, true));
           this.startSwordSwing(true);
         }
         this.spinChargeTime = 0;
@@ -1855,6 +2307,21 @@ export class DawnbellEngine {
       this.px += wallRightX * climbHoriz * pDt;
       this.pz += wallRightZ * climbHoriz * pDt;
       this.pYaw = dampAngle(this.pYaw, Math.atan2(-this.climbNormalX, -this.climbNormalZ), 14, realDt);
+      // Wet rock is slippery: climbing in the rain keeps sliding you back down
+      if (this.weather.wet > 0.45 && this.precip === 'rain' && climbVert > 0.5) {
+        this.slipTimer += realDt;
+        if (this.slipTimer > 1.25) {
+          this.slipTimer = 0;
+          this.py -= 1.1;
+          this.stamina = { ...this.stamina, current: Math.max(0, this.stamina.current - 6) };
+          this.spawnParticles(this.px, this.py + 1.2, this.pz, 0xa8c4e0, 8, 3, 6, 0.1);
+          this.audio.playClimbGrab();
+          if (!this.slipWarned) {
+            this.slipWarned = true;
+            this.showToast('The rock is slick with rain! You keep slipping. Wait for it to dry, or find another way.', 3.6);
+          }
+        }
+      } else this.slipTimer = Math.max(0, this.slipTimer - realDt);
 
       if (climbInput > 0.15) {
         this.stepAccum += climbInput * 3.6 * pDt;
@@ -1911,7 +2378,7 @@ export class DawnbellEngine {
         this.climbCooldown = 0.45;
       }
 
-      this.stamina = stepStamina(this.stamina, activity, realDt, false);
+      this.stamina = this.buffStamina(stepStamina(this.stamina, activity, realDt, false));
       return climbInput;
     }
 
@@ -1968,7 +2435,13 @@ export class DawnbellEngine {
     }
 
     const sprinting = !this.shieldSurfing && inp.sprintHeld && wishMag > 0.15 && this.grounded && !this.isAiming && !this.isShielding && !this.stamina.exhausted && !this.swimming;
-    const baseSpeed = this.swimming
+    // Roads carry you: a quicker pace, and sprinting along them costs no stamina
+    const onRoad = this.grounded && !this.swimming && !inPocket(this.px) && getRoadFactor(this.px, this.pz) > 0.45;
+    if (onRoad && sprinting && !this.roadTipShown) {
+      this.roadTipShown = true;
+      this.showToast('On the road you travel faster, and sprinting costs no stamina.', 3);
+    }
+    const baseSpeed = (onRoad && !this.isAiming && !this.isShielding ? 1.22 : 1) * (this.swimming
       ? 4.2
       : this.gliding
         ? 9.2
@@ -1976,7 +2449,7 @@ export class DawnbellEngine {
           ? 4.0
           : sprinting
             ? 10.6
-            : 6.8;
+            : 6.8);
 
     const accel = this.grounded ? 16 : this.gliding ? 5.5 : 7.5;
     if (!this.shieldSurfing && this.dodgeTimer <= 0 && this.attackTimer <= 0.12) {
@@ -2062,7 +2535,7 @@ export class DawnbellEngine {
       this.pvy -= 24.5 * pDt;
     }
 
-    if (sprinting) activity = 'sprint';
+    if (sprinting && !onRoad) activity = 'sprint';
     else if (this.swimming && wishMag > 0.1) activity = 'swim';
     else if (bulletTime) activity = 'glide';
 
@@ -2131,9 +2604,9 @@ export class DawnbellEngine {
       if (this.stamina.exhausted) {
         // Rescue gently to nearest dry ground (-1 heart)
         this.takeDamage(2, this.px, this.pz);
-        this.px = 0;
-        this.pz = 46;
-        this.py = getTerrainHeight(0, 46);
+        this.px = this.lastDryPos.x;
+        this.pz = this.lastDryPos.z;
+        this.py = getTerrainHeight(this.px, this.pz) + 0.2;
         this.swimming = false;
       }
     } else {
@@ -2189,7 +2662,7 @@ export class DawnbellEngine {
       }
     }
 
-    this.stamina = stepStamina(this.stamina, activity, realDt, this.grounded);
+    this.stamina = this.buffStamina(stepStamina(this.stamina, activity, realDt, this.grounded));
     return wishMag;
   }
 
@@ -2338,7 +2811,9 @@ export class DawnbellEngine {
   }
 
   private checkSwordHits(): void {
-    const reach = this.isSpinning ? 3.2 : 2.7;
+    const weapon = equippedWeapon(this.gear);
+    const reach = (this.isSpinning ? 3.2 : 2.7) + weapon.reach;
+    let landed = false;
     const fx = Math.sin(this.pYaw);
     const fz = Math.cos(this.pYaw);
     const dmg = Math.round(
@@ -2347,7 +2822,10 @@ export class DawnbellEngine {
         isSpinAttack: this.isSpinning,
         isFlurryRush: this.flurryTimer > 0,
         isJumpStrike: !this.grounded,
-      }) * ((this.saga.F.sword as number) >= 2 ? 1.35 : 1)
+      }) *
+        ((this.saga.F.sword as number) >= 2 ? 1.35 : 1) *
+        weapon.power *
+        (this.gear.buffs.might ? 1.3 : 1)
     );
 
     const cb: EnemyUpdateCallbacks = {
@@ -2370,12 +2848,14 @@ export class DawnbellEngine {
       if (!this.isSpinning && dot < 0.15) continue;
 
       this.attackHitSet.add(e.id);
-      const kb = this.isSpinning || this.comboStep === 3 ? 12 : 6.5;
+      const kb = (this.isSpinning || this.comboStep === 3 ? 12 : 6.5) * (weapon.kind === 'club' ? 1.6 : 1);
+      landed = true;
       this.enemies.damageEnemy(e, dmg, (dx / (dist || 1)) * kb, (dz / (dist || 1)) * kb, cb, this.isSpinning ? { pierce: true } : undefined);
       this.audio.playHit(this.isSpinning || this.comboStep === 3);
       this.hitstopTimer = this.isSpinning || this.comboStep === 3 ? 0.055 : 0.032;
       this.trauma = Math.min(1, this.trauma + (this.isSpinning ? 0.35 : 0.16));
     }
+    if (landed) this.wearEquipped();
 
     // Strike Stillstone Boulders to build kinetic launch energy!
     for (let i = 0; i < this.world.stasisBoulders.length; i++) {
@@ -2605,8 +3085,479 @@ export class DawnbellEngine {
     }
   }
 
+  private cookFire: { x: number; y: number; z: number } | null = null;
+
+  /** Put the Hearthstag in the world: where it was left if tamed, else grazing near the overlook. */
+  private placeStag(): void {
+    if (!this.gearWorld) return;
+    const home = toWorld(14, 36);
+    const at = this.stagSaved ?? { tamed: false, x: home.x, z: home.z };
+    if (!this.stag) {
+      this.stag = new Hearthstag(at.x, at.z);
+      this.scene.add(this.stag.root);
+    }
+    this.stag.x = at.x;
+    this.stag.z = at.z;
+    this.stag.homeX = at.tamed ? at.x : home.x;
+    this.stag.homeZ = at.tamed ? at.z : home.z;
+    this.stag.y = getTerrainHeight(at.x, at.z);
+    this.stag.tamed = at.tamed;
+    this.stag.ridden = false;
+    this.stag.build();
+    this.updateWhistleButton();
+  }
+
+  private stagSolid = (x: number, z: number): { x: number; z: number } => {
+    const st = this.stag!;
+    const r = resolveActorAgainstColliders(x, st.y + 0.3, z, 0.7, 1.9, this.world.colliders, { stepUpHeight: DEFAULT_STEP_UP_HEIGHT, passes: 2 });
+    return { x: r.x, z: r.z };
+  };
+
+  private updateStag(dt: number): void {
+    const st = this.stag;
+    if (!st) return;
+    if (!st.ready) st.build();
+    if (!this.riding) {
+      const far = Math.hypot(st.x - this.px, st.z - this.pz);
+      if (far < 260 || st.coming) st.idle(dt, this.px, this.pz, this.stagSolid);
+    }
+    st.animate(dt, this.elapsedSeconds);
+  }
+
+  private mountStag(): void {
+    const st = this.stag;
+    if (!st || this.riding) return;
+    this.riding = true;
+    st.ridden = true;
+    st.coming = false;
+    this.gliding = false;
+    this.isAiming = false;
+    this.shieldSurfing = false;
+    this.lockedTarget = null;
+    if (!st.tamed) {
+      this.taming = 4.5;
+      this.showToast('Hold on! Keep your stamina up while it bucks.', 2.4);
+    } else this.showToast('Riding Bramble. Roll (C) spurs to a gallop, E to get off.', 2.6);
+    this.audio.playJump();
+  }
+
+  private dismountStag(thrown = false): void {
+    const st = this.stag;
+    this.riding = false;
+    if (!st) return;
+    st.ridden = false;
+    const side = thrown ? 2.2 : 1.3;
+    this.px = st.x + Math.cos(st.yaw) * side;
+    this.pz = st.z - Math.sin(st.yaw) * side;
+    this.py = getTerrainHeight(this.px, this.pz) + 0.3;
+    this.pvx = thrown ? Math.cos(st.yaw) * 5 : 0;
+    this.pvz = thrown ? -Math.sin(st.yaw) * 5 : 0;
+    this.pvy = thrown ? 5 : 0;
+    this.grounded = false;
+    st.speed = 0;
+    if (thrown) {
+      st.coming = false;
+      st.speed = 6;
+    }
+    this.saveProgress();
+  }
+
+  private updateRiding(dt: number, inp: ReturnType<InputManager['poll']>): number {
+    const st = this.stag!;
+    let wantSpeed = 0;
+    let wantYaw: number | null = null;
+    const forwardX = Math.sin(this.camYaw);
+    const forwardZ = Math.cos(this.camYaw);
+    const wishX = -forwardZ * inp.moveX + forwardX * -inp.moveZ;
+    const wishZ = forwardX * inp.moveX + forwardZ * -inp.moveZ;
+    const mag = Math.min(1, Math.hypot(wishX, wishZ));
+    this.spurTimer += dt;
+    if (this.spurTimer > 4 && this.spurs < 3) {
+      this.spurTimer = 0;
+      this.spurs += 1;
+    }
+    this.gallopTimer = Math.max(0, this.gallopTimer - dt);
+
+    if (this.taming > 0) {
+      // Calming a wild one: it bucks and drags you around; stamina is your grip
+      this.taming -= dt;
+      st.buck(this.elapsedSeconds);
+      wantSpeed = 3 + Math.sin(this.elapsedSeconds * 2.3) * 2;
+      wantYaw = st.yaw + Math.sin(this.elapsedSeconds * 1.7) * 1.5;
+      this.stamina = { ...this.stamina, current: Math.max(0, this.stamina.current - dt * 16) };
+      if (this.stamina.current <= 0) {
+        this.stamina = { ...this.stamina, exhausted: true };
+        this.taming = 0;
+        this.showToast('Thrown off! Get your stamina back and try again.', 2.6);
+        this.dismountStag(true);
+        return 0;
+      }
+      if (this.taming <= 0) {
+        st.tamed = true;
+        this.stagSaved = { tamed: true, x: st.x, z: st.z };
+        this.audio.playShrineActivate();
+        this.spawnParticles(st.x, st.y + 2, st.z, 0xffd070, 22, 5, -2);
+        this.showToast('The Hearthstag trusts you now. You name her Bramble! Whistle (X or the horn button) to call her.', 4.5);
+        this.updateWhistleButton();
+        this.saveProgress();
+      }
+    } else {
+      if (inp.dodgePressed && this.spurs > 0 && mag > 0.2) {
+        this.spurs -= 1;
+        this.spurTimer = 0;
+        this.gallopTimer = 2.6;
+        this.audio.playGale();
+        this.spawnParticles(st.x, st.y + 0.3, st.z, 0xd8c8a0, 10, 4, 3, 0.18);
+      }
+      if (mag > 0.15) {
+        wantYaw = Math.atan2(wishX, wishZ);
+        wantSpeed = this.gallopTimer > 0 ? 16 : mag > 0.65 ? 9.5 : 4.5;
+        // a road under hoof is quicker still
+        if (getRoadFactor(st.x, st.z) > 0.4) wantSpeed *= 1.12;
+      }
+      if (inp.jumpPressed) {
+        this.input.consumeJumpBuffer();
+        st.jump();
+        this.audio.playJump();
+      }
+      if (inp.interactPressed) {
+        this.dismountStag(false);
+        return 0;
+      }
+    }
+    const turn = 2.6 - Math.min(1.2, st.speed * 0.07);
+    st.drive(dt, wantSpeed, wantYaw, turn, this.stagSolid);
+    this.px = st.x;
+    this.pz = st.z;
+    this.py = st.y + SEAT_Y + (st.speed > 0.5 ? Math.abs(Math.sin(this.elapsedSeconds * (4 + st.speed * 0.6))) * 0.05 : 0);
+    this.pYaw = st.yaw;
+    this.pvx = Math.sin(st.yaw) * st.speed;
+    this.pvz = Math.cos(st.yaw) * st.speed;
+    this.pvy = 0;
+    this.grounded = true;
+    this.climbing = false;
+    this.swimming = false;
+    // no catching your breath while a wild one is still bucking
+    if (this.taming <= 0) this.stamina = this.buffStamina(stepStamina(this.stamina, 'idle', dt, true));
+    return Math.min(1, st.speed / 9);
+  }
+
+  private whistleBtn: HTMLButtonElement | null = null;
+  private updateWhistleButton(): void {
+    const show = !!this.stag?.tamed;
+    if (!this.whistleBtn) {
+      const bar = document.querySelector('.hud-top-right');
+      if (!bar) return;
+      const b = document.createElement('button');
+      b.id = 'btn-whistle';
+      b.className = 'icon-btn';
+      b.tabIndex = -1;
+      b.title = 'Whistle for Bramble (X)';
+      b.setAttribute('aria-label', 'Whistle for Bramble');
+      b.innerHTML = '<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M4 14c0-3 3-5 7-5h6l3-3v12l-3-3h-6c-1 0-2 .2-3 .6L6 18l-.5-2.6C4.6 15 4 14.6 4 14z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>';
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.whistle();
+      });
+      bar.insertBefore(b, bar.querySelector('#btn-satchel') ?? bar.firstChild);
+      this.whistleBtn = b;
+    }
+    this.whistleBtn.hidden = !show;
+  }
+
+  private whistle(): void {
+    const st = this.stag;
+    if (!st || !st.tamed || this.riding) return;
+    this.audio.playParry();
+    const d = Math.hypot(st.x - this.px, st.z - this.pz);
+    if (d > 140) {
+      // Out of earshot: she finds her way to somewhere just behind you
+      const bx = this.px - Math.sin(this.camYaw) * 40;
+      const bz = this.pz - Math.cos(this.camYaw) * 40;
+      if (getTerrainHeight(bx, bz) > WATER_Y) {
+        st.x = bx;
+        st.z = bz;
+        st.y = getTerrainHeight(bx, bz);
+      }
+    }
+    st.coming = true;
+    this.showToast('You whistle for Bramble.', 1.6);
+  }
+
+  private updateWeather(dt: number): void {
+    const indoor = inPocket(this.px);
+    this.weather.update(dt);
+    this.biomeTimer -= dt;
+    if (this.biomeTimer <= 0) {
+      this.biomeTimer = 0.5;
+      const wp: WorldPoint = { h: 0, biome: 'meadow', road: 0, forest: 0, kind: 'meadow', region: 0, dx: 0, dz: 0 };
+      const p = sampleWP(this.px, this.pz, wp);
+      this.hereBiome = p.biome;
+      this.hereH = this.py;
+      this.hereRegion = p.region;
+      this.precip = indoor ? 'none' : precipFor(this.weather.kind, p.biome, this.py);
+    }
+    const amount = this.precip === 'dust' ? this.weather.overcast * 0.6 : this.precip === 'snow' ? Math.max(this.weather.wet, this.weather.overcast * 0.6) : this.weather.wet;
+    this.precipFx.update(dt, this.camera.position, this.precip, amount);
+    this.audio.setRain(this.precip === 'rain' ? this.weather.wet * (0.6 + 0.4 * this.weather.storm) : 0);
+
+    // Thunderstorms: lightning flashes, and it is drawn to metal held in the open
+    if (this.boltLife > 0) {
+      this.boltLife -= dt;
+      if (this.boltLife <= 0 && this.lightningBolt) this.lightningBolt.visible = false;
+    }
+    if (this.strikeAt) {
+      this.strikeAt.t -= dt;
+      if (this.strikeAt.onPlayer) {
+        this.strikeAt.x = this.px;
+        this.strikeAt.z = this.pz;
+        if (Math.random() < dt * 14) this.spawnParticles(this.px, this.py + 2.1, this.pz, 0xfff6a0, 2, 2.5, 0, 0.08);
+      }
+      if (this.strikeAt.t <= 0) {
+        const s = this.strikeAt;
+        this.strikeAt = null;
+        this.lightningStrike(s.x, s.z);
+      }
+    } else if (!indoor && this.weather.storm > 0.6 && this.precip === 'rain') {
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        this.lightningTimer = 7 + Math.random() * 12;
+        const w = equippedWeapon(this.gear);
+        const metal = w.kind !== 'club';
+        if (metal && Math.random() < 0.3) {
+          this.strikeAt = { x: this.px, z: this.pz, t: 1.8, onPlayer: true };
+          this.showToast('Your metal weapon is crackling! Lightning is coming. Equip a wooden club or run!', 2.4);
+        } else {
+          const a = Math.random() * Math.PI * 2;
+          const r = 25 + Math.random() * 70;
+          this.lightningStrike(this.px + Math.sin(a) * r, this.pz + Math.cos(a) * r);
+        }
+      }
+    }
+
+    // Temperature: cold heights and the hot desert wear you down unless food or a fire protects you
+    this.tempTimer -= dt;
+    if (this.tempTimer <= 0) {
+      this.tempTimer = 0.5;
+      const raw = indoor ? 0 : temperatureAt(this.hereBiome, this.hereH, this.timeOfDay, this.precip);
+      // Towns and settlements offer shade, wells and hearths: they take the edge off
+      this.tempLevel = this.hereRegion > 0.6 ? raw - Math.sign(raw) : raw;
+    }
+    const t = this.tempLevel;
+    let safe = t === 0 || (t < 0 && !!this.gear.buffs.warm) || (t > 0 && !!this.gear.buffs.cool);
+    if (!safe && t < 0) {
+      for (const cf of this.world.campfires) if (Math.hypot(cf.x - this.px, cf.z - this.pz) < 7) safe = true;
+    }
+    this.satchel.temp = { level: t, safe };
+    this.tempWarned = Math.max(0, this.tempWarned - dt);
+    if (!safe) {
+      if (this.tempWarned <= 0) {
+        this.tempWarned = 60;
+        this.showToast(
+          t < 0
+            ? 'Brr, it is freezing up here! Cook Emberpod Chili, or warm up by a fire.'
+            : 'The heat is fierce! Cook a Mintleaf Cooler to keep going.',
+          3.4
+        );
+      }
+      this.tempHurtTimer += dt;
+      if (this.tempHurtTimer > (Math.abs(t) >= 2 ? 4 : 8)) {
+        this.tempHurtTimer = 0;
+        if (this.inv.hp > 1) {
+          this.inv.hp -= 1;
+          this.audio.playHurt();
+          this.spawnParticles(this.px, this.py + 1.4, this.pz, t < 0 ? 0xbfe4ff : 0xff9a50, 8, 2.5);
+          this.emitHud();
+        }
+      }
+    } else this.tempHurtTimer = 0;
+  }
+
+  private lightningStrike(x: number, z: number): void {
+    const y = getTerrainHeight(x, z);
+    if (!this.lightningBolt) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(16 * 2 * 3), 3));
+      this.lightningBolt = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xf4f8ff, transparent: true, opacity: 0.95, fog: false }));
+      this.lightningBolt.frustumCulled = false;
+      this.scene.add(this.lightningBolt);
+    }
+    const pos = this.lightningBolt.geometry.getAttribute('position') as THREE.BufferAttribute;
+    let px = x + (Math.random() - 0.5) * 6;
+    let py = y + 90;
+    let pz = z + (Math.random() - 0.5) * 6;
+    for (let i = 0; i < 16; i++) {
+      const t = (i + 1) / 16;
+      const nx = i === 15 ? x : x + (Math.random() - 0.5) * 7 * (1 - t);
+      const nz = i === 15 ? z : z + (Math.random() - 0.5) * 7 * (1 - t);
+      const ny = y + 90 * (1 - t);
+      pos.setXYZ(i * 2, px, py, pz);
+      pos.setXYZ(i * 2 + 1, nx, ny, nz);
+      px = nx;
+      py = ny;
+      pz = nz;
+    }
+    pos.needsUpdate = true;
+    this.lightningBolt.visible = true;
+    this.boltLife = 0.16;
+    this.hemiLight.intensity += 2.4;
+    const d = Math.hypot(x - this.px, z - this.pz);
+    setTimeout(() => this.audio.playThunder(Math.min(1, d / 120)), Math.min(2500, d * 9));
+    this.spawnParticles(x, y + 0.4, z, 0xfff6c0, 20, 8, 6, 0.2);
+    if (d < 3.2 && !inPocket(this.px)) {
+      if (this.invulnTimer <= 0) this.takeDamage(4, x + 0.01, z + 0.01);
+      this.showToast('Struck by lightning! Metal weapons draw it in a storm.', 3);
+    }
+  }
+
+  /** Food buffs: Sunleaf makes everything cost far less stamina. */
+  private buffStamina(next: StaminaState): StaminaState {
+    if (!this.gear.buffs.stamina || next.current >= this.stamina.current) return next;
+    const spent = this.stamina.current - next.current;
+    const current = this.stamina.current - spent * 0.35;
+    return { ...next, current, exhausted: next.exhausted && current <= 0 };
+  }
+
+  private wearEquipped(): void {
+    const before = equippedWeapon(this.gear);
+    const res = wearWeapon(this.gear);
+    if (res === 'worn') this.showToast(`Your ${before.name} is badly worn!`, 2.2);
+    else if (res === 'broke') {
+      this.showToast(`Your ${before.name} broke! Now holding the ${equippedWeapon(this.gear).name}.`, 3);
+      this.audio.playHit(true);
+      this.spawnParticles(this.px + Math.sin(this.pYaw), this.py + 1.1, this.pz + Math.cos(this.pYaw), 0xd8dde6, 18, 6, 6, 0.12);
+      this.trauma = Math.min(1, this.trauma + 0.3);
+      this.showWeaponModel();
+    }
+    if (res !== 'ok') this.saveProgress();
+  }
+
+  /** Show the equipped weapon in Wren's hand (Blender models live in wren.glb). */
+  private showWeaponModel(): void {
+    const hand = this.hero?.sword;
+    const g = loadedModel('wren');
+    if (!hand || !g) return;
+    const def = equippedWeapon(this.gear);
+    const own = hand.userData.weapons as Record<string, THREE.Object3D> | undefined;
+    const models: Record<string, THREE.Object3D> = own ?? {};
+    if (!own) {
+      hand.userData.weapons = models;
+      for (const w of Object.values(WEAPONS)) {
+        if (w.model === 'Sword') continue;
+        const src = g.scene.getObjectByName(w.model);
+        if (!src) continue;
+        const c = src.clone(true);
+        c.position.set(0, 0, 0);
+        c.rotation.set(0, 0, 0);
+        c.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh) {
+            m.castShadow = true;
+            const mat = m.material as THREE.MeshStandardMaterial;
+            if (!mat.vertexColors && m.geometry.getAttribute('color')) {
+              m.material = mat.clone();
+              (m.material as THREE.MeshStandardMaterial).vertexColors = true;
+            }
+          }
+        });
+        c.visible = false;
+        hand.add(c);
+        models[w.model] = c;
+      }
+    }
+    for (const c of hand.children) {
+      if (c.name === 'Sword') c.visible = def.model === 'Sword';
+    }
+    for (const [name, c] of Object.entries(models)) c.visible = name === def.model;
+  }
+
+  private updateGear(dt: number): void {
+    tickBuffs(this.gear, dt);
+    this.packFullToast = Math.max(0, this.packFullToast - dt);
+    this.gearWorld.update(dt, this.px, this.py, this.pz, this.gear, (p) => {
+      if (p.kind === 'weapon') {
+        const id = p.id as WeaponId;
+        if (!addWeapon(this.gear, id)) {
+          if (this.packFullToast <= 0) {
+            this.showToast('Your weapon pack is full. Drop one from the satchel (B) to take this.', 2.6);
+            this.packFullToast = 5;
+          }
+          return false;
+        }
+        this.audio.playChestOpen();
+        this.spawnParticles(p.x, p.y + 0.5, p.z, 0xffe6a0, 12, 4);
+        this.showToast(`Took the ${WEAPONS[id].name}. Equip it from the satchel (B).`, 2.6);
+        this.saveProgress();
+        return true;
+      }
+      const id = p.id as IngredientId;
+      if (id === 'apple') this.inv.apples += 1;
+      else this.gear.pantry[id] += 1;
+      this.audio.playPickup();
+      this.spawnParticles(p.x, p.y + 0.3, p.z, 0x9ae08a, 8, 3.5);
+      this.showToast(`Picked ${INGREDIENTS[id].name} (${INGREDIENTS[id].blurb})`, 2.2);
+      return true;
+    });
+  }
+
+  private cookDish(id: DishId): void {
+    if (id === 'skewer') {
+      const res = cookHeartyMeal(this.inv);
+      if (!res.cooked) return;
+      this.inv = res.inv;
+      const mRes = setSideQuestProgress(this.sideQuests, 'mira_harvest', this.inv.apples + this.inv.meals, false);
+      this.sideQuests = mRes.state;
+    } else {
+      const res = cook(this.gear, id, this.inv.apples);
+      if (!res.ok) return;
+      this.inv.apples = res.apples;
+    }
+    this.audio.playCook();
+    const f = this.cookFire;
+    if (f) this.spawnParticles(f.x, f.y + 1.3, f.z, 0xffd860, 16, 4.5, -2, 0.16);
+    this.showToast(`Cooked ${DISH_BY_ID[id].name}!`, 2);
+    this.saveProgress();
+  }
+
+  /** The best healing food you carry (cooked dishes only). */
+  private bestDish(): DishId | null {
+    let best: DishId | null = null;
+    for (const d of DISHES) if (d.id !== 'skewer' && (this.gear.dishes[d.id] ?? 0) > 0 && (!best || d.heal > DISH_BY_ID[best].heal)) best = d.id;
+    return best;
+  }
+
+  private eatFood(id: DishId | 'meal' | 'apple'): void {
+    if (id === 'meal' || id === 'apple' || id === 'skewer') {
+      if (id === 'meal' || id === 'skewer') {
+        if (this.inv.meals <= 0) return;
+        this.inv.meals -= 1;
+        this.inv.hp = Math.min(this.inv.maxHp, this.inv.hp + 6);
+      } else {
+        if (this.inv.apples <= 0) return;
+        this.inv.apples -= 1;
+        this.inv.hp = Math.min(this.inv.maxHp, this.inv.hp + 2);
+      }
+      this.showToast(id === 'apple' ? 'Ate a Wild Apple (+1 heart)' : 'Ate a Hearty Skewer (+3 hearts)', 2);
+    } else {
+      const d = eat(this.gear, id);
+      if (!d) return;
+      this.inv.hp = Math.min(this.inv.maxHp, this.inv.hp + d.heal);
+      if (d.refill) this.stamina = { ...this.stamina, current: this.stamina.max, exhausted: false };
+      this.showToast(`Ate ${d.name}. ${d.blurb}`, 2.8);
+    }
+    this.audio.playCook();
+    this.spawnParticles(this.px, this.py + 1.2, this.pz, 0x72f078, 14, 4, -2);
+    this.saveProgress();
+    this.emitHud();
+  }
+
   private handleEnemyKilled(e: EnemyEntity): void {
     this.enemiesDefeated++;
+    {
+      // a raider drops what was in their hand; beasts sometimes leave something behind
+      const drop = e.weapon ? (e.weapon as WeaponId) : weaponDrop(e.variant ?? (e.kind === 'wisp' ? 'gloom' : e.kind), Math.random());
+      if (drop) this.gearWorld.dropWeapon(drop, e.x, e.y, e.z);
+    }
     this.saga.onEnemyKilled(e);
     this.inv.marks += e.kind === 'sentinel' ? 80 : e.kind === 'beetle' ? 15 : 8;
     this.hitstopTimer = e.kind === 'sentinel' ? 0.08 : 0.04;
@@ -3217,6 +4168,8 @@ export class DawnbellEngine {
   }
 
   private updatePickupsAndInteractions(realDt: number, inp: ReturnType<InputManager['poll']>): void {
+    this.updateGear(realDt);
+    this.updateStag(realDt);
     // Auto-collect nearby apples & marks
     for (const p of this.world.pickups) {
       if (p.collected) continue;
@@ -3294,7 +4247,7 @@ export class DawnbellEngine {
         this.promptLabel = campLocked
           ? 'Defeat camp monsters to unlock'
           : puzzleLocked
-            ? 'Solve the nearby Ancient Puzzle to unlock'
+            ? `Sealed: ${PUZZLE_DEFS[ch.puzzleId!].prompt}`
             : 'Open Treasure Chest';
         this.nearestInteractAction = () => {
           if (campLocked) {
@@ -3302,7 +4255,7 @@ export class DawnbellEngine {
             return;
           }
           if (puzzleLocked) {
-            this.showToast('Solve the nearby Ancient Puzzle (check Quest Journal [I]) to break this seal!', 2.8);
+            this.showToast(PUZZLE_DEFS[ch.puzzleId!].hint, 5);
             return;
           }
           ch.opened = true;
@@ -3329,19 +4282,10 @@ export class DawnbellEngine {
       const d = Math.hypot(cf.x - this.px, cf.z - this.pz);
       if (d < 3.0 && Math.abs(cf.y - this.py) < 2.2 && d < bestDist) {
         bestDist = d;
-        this.promptLabel = this.inv.apples > 0 ? 'Cook Hearty Skewer (1 Apple)' : 'Warm Campfire (Need 1 Apple to Cook)';
+        this.promptLabel = 'Cook at the Pot';
         this.nearestInteractAction = () => {
-          const res = cookHeartyMeal(this.inv);
-          if (res.cooked) {
-            this.inv = res.inv;
-            const mRes = setSideQuestProgress(this.sideQuests, 'mira_harvest', this.inv.apples + this.inv.meals, false);
-            this.sideQuests = mRes.state;
-            this.audio.playCook();
-            this.spawnParticles(cf.x, cf.y + 1.3, cf.z, 0xffd860, 14, 4.5, -2, 0.16);
-            this.showToast('Cooked Hearty Skewer! Press H to restore 3 Hearts!', 2.8);
-          } else {
-            this.showToast('Gather Wild Apples under trees to cook Hearty Skewers!', 2.4);
-          }
+          this.cookFire = { x: cf.x, y: cf.y, z: cf.z };
+          this.satchel.open('cook', true);
         };
       }
     }
@@ -3363,7 +4307,12 @@ export class DawnbellEngine {
       if (d < 3.4 && d < bestDist) {
         bestDist = d;
         this.promptLabel = `Speak with ${npc.name}`;
-        this.nearestInteractAction = () => this.runVillagerTalk(npc);
+        this.nearestInteractAction = () => {
+          if (npc.role === 'local' && npc.lines) {
+            this.audio.playPickup();
+            this.enqueueDialogue(npc.lines);
+          } else this.runVillagerTalk(npc);
+        };
       }
     }
 
@@ -3397,6 +4346,29 @@ export class DawnbellEngine {
         const label = vein.tier === 'mithril' ? 'Mithril' : vein.tier === 'gold' ? 'Gold' : 'Copper';
         this.promptLabel = `Mine ${label} Ore Vein`;
         this.nearestInteractAction = () => this.handleMineOre(vein);
+      }
+    }
+
+    // 7a. The Hearthstag
+    if (this.stag && this.stag.ready && !this.riding) {
+      const st = this.stag;
+      const d = Math.hypot(st.x - this.px, st.z - this.pz);
+      if (d < 2.7 && Math.abs(st.y - this.py) < 2 && d < bestDist) {
+        bestDist = d;
+        this.promptLabel = st.tamed ? 'Ride Bramble' : 'Calm the wild Hearthstag';
+        this.nearestInteractAction = () => this.mountStag();
+      }
+    }
+
+    // 7b. Things out in the wide world (Warden Stones, rune puzzles, traders...)
+    for (const a of this.world.actions) {
+      const d = Math.hypot(a.x - this.px, a.z - this.pz);
+      if (d < a.radius && Math.abs(a.y - this.py) < 2.6 && d < bestDist) {
+        const label = a.label();
+        if (!label) continue;
+        bestDist = d;
+        this.promptLabel = label;
+        this.nearestInteractAction = () => a.act();
       }
     }
 
@@ -3556,8 +4528,9 @@ export class DawnbellEngine {
       this.timeOfDay === 'day' ? 0x9cd8ff : this.timeOfDay === 'sunset' ? 0xffb278 : 0x3a5c96;
     const hemiGroundHex =
       this.timeOfDay === 'day' ? 0x5c7c48 : this.timeOfDay === 'sunset' ? 0x70483a : 0x162238;
-    const sunIntTarget = this.timeOfDay === 'day' ? 1.78 : this.timeOfDay === 'sunset' ? 1.72 : 0.78;
-    const hemiIntTarget = this.timeOfDay === 'day' ? 0.5 : this.timeOfDay === 'sunset' ? 0.56 : 0.38;
+    const oc = inPocket(this.px) ? 0 : this.weather.overcast;
+    const sunIntTarget = (this.timeOfDay === 'day' ? 1.78 : this.timeOfDay === 'sunset' ? 1.72 : 0.78) * (1 - 0.74 * oc);
+    const hemiIntTarget = (this.timeOfDay === 'day' ? 0.5 : this.timeOfDay === 'sunset' ? 0.56 : 0.38) * (1 + 0.25 * oc);
     const starOpacityTarget = this.timeOfDay === 'starlight' ? 0.94 : this.timeOfDay === 'sunset' ? 0.34 : 0;
     const lanternTarget = this.timeOfDay === 'starlight' ? 2.2 : this.timeOfDay === 'sunset' ? 1.65 : 0.72;
     const fireflyTarget = this.timeOfDay === 'starlight' ? 0.95 : this.timeOfDay === 'sunset' ? 0.82 : 0.42;
@@ -3573,8 +4546,9 @@ export class DawnbellEngine {
     (this.scene.background as THREE.Color).lerp(_colB, blend);
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.lerp(_colA.setHex(fogHex), blend);
-      const targetFogNear = this.timeOfDay === 'starlight' ? 42 : 95;
-      const targetFogFar = this.timeOfDay === 'starlight' ? 185 : 320;
+      // The world is big now: let the haze sit far out so distant hills and forests show
+      const targetFogNear = this.timeOfDay === 'starlight' ? 60 : 150;
+      const targetFogFar = this.timeOfDay === 'starlight' ? Math.min(420, this.viewFar * 0.5) : this.viewFar * 0.94;
       this.scene.fog.near = damp(this.scene.fog.near, targetFogNear, 4, dt);
       this.scene.fog.far = damp(this.scene.fog.far, targetFogFar, 4, dt);
     }
@@ -3583,6 +4557,23 @@ export class DawnbellEngine {
     this.hemiLight.groundColor.lerp(_colB.setHex(hemiGroundHex), blend);
     this.sunLight.intensity = damp(this.sunLight.intensity, sunIntTarget, 6, dt);
     this.hemiLight.intensity = damp(this.hemiLight.intensity, hemiIntTarget, 6, dt);
+    if (oc > 0.01) {
+      // Clouds roll in: grey the sky, sun and haze; rain pulls the fog in close
+      const lum = this.timeOfDay === 'day' ? 1 : this.timeOfDay === 'sunset' ? 0.62 : 0.22;
+      const wb = Math.min(1, blend * oc * 1.4);
+      _colA.setRGB(0.42 * lum, 0.48 * lum, 0.55 * lum);
+      _colB.setRGB(0.62 * lum, 0.66 * lum, 0.7 * lum);
+      this.world.skyUniforms.uZenith.value.lerp(_colA, wb);
+      this.world.skyUniforms.uHorizon.value.lerp(_colB, wb);
+      (this.scene.background as THREE.Color).lerp(_colB, wb);
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.color.lerp(_colB, wb);
+        const w = this.weather.wet;
+        this.scene.fog.near = Math.min(this.scene.fog.near, THREE.MathUtils.lerp(150, 18, w));
+        this.scene.fog.far = Math.min(this.scene.fog.far, THREE.MathUtils.lerp(this.viewFar * 0.94, 190, w));
+      }
+      this.sunLight.color.lerp(_colB.setRGB(0.85, 0.88, 0.95), wb * 0.5);
+    }
     const starMat = this.world.starsMesh.material as THREE.PointsMaterial;
     starMat.opacity = damp(starMat.opacity, starOpacityTarget, 4, dt);
     const ffMat = this.world.firefliesMesh.material as THREE.PointsMaterial;
@@ -3631,7 +4622,11 @@ export class DawnbellEngine {
     for (let i = 0; i < this.world.cloudsGroup.children.length; i++) {
       const cg = this.world.cloudsGroup.children[i];
       cg.position.x += dt * (0.75 + (i % 3) * 0.28);
-      if (cg.position.x > 220) cg.position.x = -220;
+      // Clouds drift with the player across the whole continent
+      if (cg.position.x - this.px > 240) cg.position.x -= 480;
+      else if (cg.position.x - this.px < -240) cg.position.x += 480;
+      if (cg.position.z - this.pz > 240) cg.position.z -= 480;
+      else if (cg.position.z - this.pz < -240) cg.position.z += 480;
     }
 
     // Pulse soft Fresnel golden sunbeams by Time of Day
@@ -3655,8 +4650,10 @@ export class DawnbellEngine {
       const w = windItems[i];
       w.x += w.speed * dt;
       w.z += w.speed * 0.28 * dt;
-      if (w.x > 160) w.x = -160;
-      if (w.z > 160) w.z = -160;
+      if (w.x - this.px > 160) w.x -= 320;
+      else if (w.x - this.px < -160) w.x += 320;
+      if (w.z - this.pz > 160) w.z -= 320;
+      else if (w.z - this.pz < -160) w.z += 320;
       const gh = Math.max(WATER_Y + 0.5, getTerrainHeight(w.x, w.z));
       const bob = Math.sin(t * 2.2 + w.phase) * 0.55;
       _dummy.position.set(w.x, gh + w.y + bob, w.z);
@@ -3909,7 +4906,7 @@ export class DawnbellEngine {
     H.contactShadow.position.set(this.px, Math.max(WATER_Y + 0.04, groundY + 0.04), this.pz);
     const heightAbove = Math.max(0, this.py - groundY);
     H.contactShadow.scale.setScalar(clamp(1 - heightAbove * 0.07, 0.25, 1));
-    H.contactShadow.visible = !this.climbing && !this.swimming;
+    H.contactShadow.visible = !this.climbing && !this.swimming && !this.riding;
 
     // Hit flash on Wren
     for (const m of H.flashMats) {
@@ -3926,7 +4923,7 @@ export class DawnbellEngine {
     }
 
     // Equipment visibility toggles (Paraglider, Bow, Shield on hand vs back vs underfoot, Dawn Lamp!)
-    const stowHands = this.gliding || this.climbing || this.swimming || this.isAiming || this.shieldSurfing;
+    const stowHands = this.gliding || this.climbing || this.swimming || this.isAiming || this.shieldSurfing || this.riding;
     H.gliderGroup.visible = this.gliding;
     H.bowGroup.visible = this.isAiming;
     H.bowArrow.visible = this.isAiming && this.inv.arrows > 0;
@@ -4009,6 +5006,19 @@ export class DawnbellEngine {
       H.armL.rotation.set(-1.8, 0.4, -0.2);
       H.legL.rotation.x = -0.35;
       H.legR.rotation.x = 0.42;
+    } else if (this.riding) {
+      // Seated astride the Hearthstag, reins in both hands
+      const sp = this.stag ? this.stag.speed : 0;
+      const jig = Math.sin(t * (6 + sp * 0.6)) * Math.min(0.06, sp * 0.005);
+      H.body.rotation.set(0.08 + Math.min(0.22, sp * 0.014) + jig, 0, 0);
+      H.legL.rotation.set(-1.25, 0, -0.42);
+      H.legR.rotation.set(-1.25, 0, 0.42);
+      H.shinL.rotation.x = 1.35;
+      H.shinR.rotation.x = 1.35;
+      H.armL.rotation.set(-0.75, 0, 0.15);
+      H.armR.rotation.set(-0.75, 0, -0.15);
+      H.elL.rotation.x = -0.7;
+      H.elR.rotation.x = -0.7;
     } else if (this.shieldSurfing) {
       // Crouched snowboarder stance balancing atop the Dawnbell Kite Shield!
       H.body.rotation.set(0.14, 0.55, clamp((this.pvx * Math.cos(this.pYaw) - this.pvz * Math.sin(this.pYaw)) * 0.03, -0.25, 0.25));
@@ -4116,10 +5126,10 @@ export class DawnbellEngine {
     }
 
     const pivotX = this.px;
-    const pivotY = this.py + (this.isAiming ? 1.62 : 1.75);
+    const pivotY = this.py + (this.isAiming ? 1.62 : this.riding ? 1.2 : 1.75);
     const pivotZ = this.pz;
 
-    let dist = this.isAiming ? 3.1 : this.gliding ? 9.5 : this.saga?.currentRoom ? 5.4 : 7.8;
+    let dist = this.isAiming ? 3.1 : this.gliding ? 9.5 : this.riding ? 9 : this.saga?.currentRoom ? 5.4 : 7.8;
     const rightOffset = this.isAiming ? 0.95 : 0;
 
     const cosP = Math.cos(this.camPitch);
@@ -4152,6 +5162,24 @@ export class DawnbellEngine {
       }
     }
 
+    // Hills between Wren and the camera pull it in too (the ground is streamed, so test the heights)
+    if (!inPocket(pivotX)) {
+      const len = Math.hypot(desiredX - pivotX, desiredY - pivotY, desiredZ - pivotZ);
+      for (let k = 1; k <= 6; k++) {
+        const t = k / 6;
+        const sx = pivotX + (desiredX - pivotX) * t;
+        const sy = pivotY + (desiredY - pivotY) * t;
+        const sz = pivotZ + (desiredZ - pivotZ) * t;
+        if (getTerrainHeight(sx, sz) + 0.45 > sy) {
+          const pull = Math.max(1.6, len * (k - 1) / 6);
+          const f = pull / len;
+          desiredX = pivotX + (desiredX - pivotX) * f;
+          desiredY = pivotY + (desiredY - pivotY) * f;
+          desiredZ = pivotZ + (desiredZ - pivotZ) * f;
+          break;
+        }
+      }
+    }
     const minCamY = getTerrainHeight(desiredX, desiredZ) + 0.85;
     if (desiredY < minCamY) desiredY = minCamY;
 
@@ -4186,6 +5214,7 @@ export class DawnbellEngine {
   }
 
   private emitHud(): void {
+    this.satchel?.updateChip(this.gameState === 'playing' && !this.mapOpen);
     // Project locked enemy to screen space safely (guarded by z in [-1, 1])
     let lockedTargetScreen: HudSnapshot['lockedTargetScreen'] = null;
     if (this.lockedTarget && !this.lockedTarget.dead) {
@@ -4251,6 +5280,8 @@ export class DawnbellEngine {
       chapterRoman: this.saga.chapterFn().roman as HudSnapshot['chapterRoman'],
       chapterTitle: this.saga.chapterFn().title,
       activeObjective: this.saga.objectiveFn(),
+      questTarget: this.questTargetWorld(),
+      wardenStones: this.pois ? this.pois.stoneStats() : { read: 0, total: 0 },
       sideQuests: this.sideQuests,
       puzzles: this.puzzles,
       dawnLampUnlocked: this.story.dawnLampUnlocked,
@@ -4267,6 +5298,7 @@ export class DawnbellEngine {
       dialogueChoices: this.dialogueChoices ? this.dialogueChoices.map((o) => ({ label: o.label, disabled: Boolean(o.disabled) })) : null,
       dialogueChoiceIndex: this.dialogueChoiceIndex,
       sagaJournal: this.saga.journalFn(),
+      discoveredPlaces: POIS.filter((p) => this.discovered.has(p.id)).map((p) => ({ id: p.id, name: p.name })),
       indoors: inPocket(this.px),
     });
   }

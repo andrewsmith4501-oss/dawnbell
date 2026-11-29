@@ -1,7 +1,7 @@
 // Chapter One: The Warden's Trial. Brackenford, its people, the three tokens and the Hall.
 import * as THREE from 'three';
 import { addVoxelBox, buildCottage } from '../voxelBuilder';
-import { getTerrainHeight } from '../math';
+import { designTerrainHeight as getTerrainHeight } from '../math';
 import type { SolidCollider } from '../collision';
 import { L, type SagaSystem } from './saga';
 import { LOOKS } from './people';
@@ -10,7 +10,7 @@ import type { RoomDef } from './rooms';
 /* ---------------- Brackenford layout (world coordinates) ---------------- */
 export const TOWN = {
   hall: { x: 47, z: 31, rot: -Math.PI / 2, w: 10, d: 8 },
-  chapel: { x: 10, z: 7, rot: 0, w: 7, d: 9 },
+  chapel: { x: 28, z: 7, rot: 0, w: 7, d: 9 },
   inn: { x: 35, z: 35.5, rot: Math.PI, w: 7.5, d: 5.6 },
   fenHouse: { x: 20, z: 29.5, rot: 2.75, w: 5.2, d: 4.2 },
 };

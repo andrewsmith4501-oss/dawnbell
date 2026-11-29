@@ -30,6 +30,19 @@ function installAtmosphere(): void {
   if (atmoInstalled) return;
   atmoInstalled = true;
   const C = THREE.ShaderChunk as unknown as Record<string, string>;
+  // Painterly light: sunlight falls off in a soft two-tone band (hand-painted look) and lit
+  // silhouettes pick up a warm rim glow. Shadows still dim both, since they scale the light colour.
+  C.lights_physical_pars_fragment = C.lights_physical_pars_fragment.replace(
+    `float dotNL = saturate( dot( geometryNormal, directLight.direction ) );
+
+	vec3 irradiance = dotNL * directLight.color;`,
+    `float rawNL = dot( geometryNormal, directLight.direction );
+	float dotNL = saturate( rawNL );
+	float paintBand = smoothstep( -0.04, 0.26, rawNL );
+	vec3 irradiance = mix( dotNL, paintBand * ( 0.74 + 0.26 * dotNL ), 0.82 ) * directLight.color;
+	float paintRim = pow( 1.0 - saturate( dot( geometryNormal, geometryViewDir ) ), 3.2 ) * ( 0.25 + 0.75 * paintBand );
+	reflectedLight.directDiffuse += paintRim * 0.42 * directLight.color * material.diffuseColor;`
+  );
   C.fog_pars_vertex = `
 #ifdef USE_FOG
   varying float vFogDepth;
@@ -75,6 +88,11 @@ function installAtmosphere(): void {
     // Light scattering: haze glows warm when looking toward the sun.
     float atmoSun = pow( max( dot( atmoDir, normalize( uAtmoSunDir ) ), 0.0 ), 6.0 );
     atmoFogCol = mix( fogColor, uAtmoSunCol, atmoSun * 0.45 );
+    // Aerial perspective: far hills and forests fade into a cool blue before the fog takes them,
+    // the soft layered look of a painted landscape.
+    float atmoAer = ( 1.0 - exp( - atmoDist * 0.0042 ) ) * ( 1.0 - fogFactor ) * ( 1.0 - atmoSun * 0.6 );
+    vec3 atmoBlue = fogColor * vec3( 0.8, 0.93, 1.16 ) + vec3( 0.0, 0.01, 0.03 );
+    gl_FragColor.rgb = mix( gl_FragColor.rgb, atmoBlue, atmoAer * 0.42 );
   }
   gl_FragColor.rgb = mix( gl_FragColor.rgb, atmoFogCol, fogFactor );
 #endif`;
@@ -93,7 +111,7 @@ function installAtmosphere(): void {
 const GradeShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
-    uContrast: { value: 1.08 },
+    uContrast: { value: 1.05 },
     uSaturation: { value: 1.1 },
     uVignette: { value: 0.28 },
     uShadowTint: { value: new THREE.Vector3(-0.012, 0.0, 0.022) },

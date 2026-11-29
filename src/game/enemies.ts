@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { applyEnemyModel, enemyModelKey } from './models';
 import { getTerrainHeight, WATER_Y, clamp, dampAngle } from './math';
 import { AttackTokenPool, computeStillstoneLaunch } from './mechanics';
 import { MaterialLibrary, addVoxelBox, createContactShadow } from './voxelBuilder';
@@ -20,7 +22,19 @@ export interface EnemyProjectile {
   mesh: THREE.Mesh;
 }
 
-export type EnemyVariant = 'rat' | 'ratking' | 'knight' | 'captain' | 'royal' | 'wraith' | 'gloom' | 'crab';
+export type EnemyVariant = 'rat' | 'ratking' | 'knight' | 'captain' | 'royal' | 'wraith' | 'gloom' | 'crab' | 'bandit';
+
+/** What the world lends enemies that use weapons (Rustcloak raiders): find, take, show and drop. */
+export interface EnemyArmory {
+  /** Nearest weapon lying within r of (x, z) */
+  find: (x: number, z: number, r: number) => { x: number; z: number; id: string; ref: unknown } | null;
+  /** Pick it up off the ground; false if someone else got there first */
+  take: (ref: unknown) => boolean;
+  model: (id: string) => THREE.Object3D | null;
+  drop: (id: string, x: number, y: number, z: number) => void;
+  /** Damage the weapon's blow deals to Wren (hearts) and how far it reaches */
+  stats: (id: string) => { damage: number; reach: number };
+}
 
 export interface EnemySpawnSpec {
   kind: EnemyKind;
@@ -35,6 +49,8 @@ export interface EnemySpawnSpec {
   /** Shell blocks sword hits unless stunned */
   armored?: boolean;
   boss?: boolean;
+  /** Weapon a raider starts with */
+  weapon?: string;
 }
 
 export interface EnemyEntity {
@@ -82,6 +98,17 @@ export interface EnemyEntity {
   armR?: THREE.Group;
   coreMesh?: THREE.Mesh;
   flashMats: THREE.MeshStandardMaterial[];
+  /** Raiders: the weapon in hand (WeaponId) and its model */
+  weapon?: string;
+  weaponObj?: THREE.Object3D;
+  /** Raiders: a weapon on the ground they are running to */
+  seek?: { x: number; z: number; ref: unknown } | null;
+  seekCheck?: number;
+  /** Seconds the "!" shows after spotting Wren */
+  alert?: number;
+  alertMark?: THREE.Sprite;
+  /** Which way a waiting raider circles (+1 / -1) */
+  circle?: number;
 }
 
 export interface EnemyUpdateCallbacks {
@@ -199,6 +226,30 @@ function buildEnemyVisual(
     addVoxelBox(armR, 0.08, 0.08, 1.2, mats.getMat('#b8bcc4', { metalness: 0.9, roughness: 0.2 }), 0, -0.56, 0.5);
     body.add(armR);
     if (variant === 'captain' || variant === 'royal') addVoxelBox(body, 0.8, 0.5, 0.1, plume, 0, 1.1, -0.28);
+  } else if (variant === 'bandit') {
+    // Rustcloak raider: a hooded deserter (the right hand takes whatever weapon they pick up)
+    radius = 0.5;
+    height = 1.85;
+    const cloak = own('#9a4428', { roughness: 0.9, pattern: 'cloth' });
+    const jerkin = own('#6a4a30', { roughness: 0.7 });
+    const dark = own('#2e241e', { roughness: 0.6 });
+    const eye = mats.getMat('#ffd080', { emissive: '#ffa030', emissiveIntensity: 1.6 });
+    for (const sd of [-1, 1]) addVoxelBox(body, 0.2, 0.84, 0.22, dark, sd * 0.13, 0.42, 0);
+    addVoxelBox(body, 0.5, 0.66, 0.34, jerkin, 0, 1.15, 0);
+    addVoxelBox(body, 0.62, 0.9, 0.1, cloak, 0, 1.0, -0.22);
+    addVoxelBox(body, 0.4, 0.42, 0.42, cloak, 0, 1.72, -0.02);
+    addVoxelBox(body, 0.3, 0.3, 0.06, dark, 0, 1.7, 0.2);
+    addVoxelBox(body, 0.06, 0.04, 0.03, eye, -0.06, 1.74, 0.24, false);
+    addVoxelBox(body, 0.06, 0.04, 0.03, eye, 0.06, 1.74, 0.24, false);
+    armL = new THREE.Group();
+    armL.position.set(-0.36, 1.38, 0);
+    addVoxelBox(armL, 0.15, 0.56, 0.16, jerkin, 0, -0.26, 0.03);
+    addVoxelBox(armL, 0.06, 0.4, 0.4, own('#7a5434', { roughness: 0.75 }), -0.1, -0.4, 0.16);
+    body.add(armL);
+    armR = new THREE.Group();
+    armR.position.set(0.36, 1.38, 0);
+    addVoxelBox(armR, 0.15, 0.56, 0.16, jerkin, 0, -0.26, 0.03);
+    body.add(armR);
   } else if (variant === 'wraith') {
     // The Bogwraith: a drowned Warden's ghost in tattered robes
     radius = 0.8;
@@ -396,9 +447,22 @@ function buildEnemyVisual(
 }
 
 export class EnemyManager {
+  /** Blender-made enemy models once loaded (voxel enemies are used until then) */
+  private models: GLTF | null = null;
+
+  useModels(gltf: GLTF): void {
+    this.models = gltf;
+    for (const e of this.enemies) {
+      const vis = { body: e.body, armL: e.armL, armR: e.armR, coreMesh: e.coreMesh, flashMats: e.flashMats };
+      if (applyEnemyModel(gltf, vis, enemyModelKey(e.kind, e.variant))) e.coreMesh = vis.coreMesh;
+    }
+  }
+
   readonly enemies: EnemyEntity[] = [];
   readonly projectiles: EnemyProjectile[] = [];
   readonly tokenPool = new AttackTokenPool(3);
+  /** Set by the game once weapons can be found, picked up and drawn */
+  armory: EnemyArmory | null = null;
   private readonly group = new THREE.Group();
   private readonly mats: MaterialLibrary;
 
@@ -450,6 +514,7 @@ export class EnemyManager {
       const idx = this.spawnSerial++;
       const y = Math.max(WATER_Y + 0.1, getTerrainHeight(spec.x, spec.z));
       const vis = buildEnemyVisual(this.mats, spec.kind, spec.variant);
+      if (this.models) applyEnemyModel(this.models, vis, enemyModelKey(spec.kind, spec.variant));
       if (spec.scale && spec.scale !== 1) {
         vis.root.scale.setScalar(spec.scale);
         vis.radius *= spec.scale;
@@ -463,10 +528,10 @@ export class EnemyManager {
       this.group.add(shadow);
 
       const maxHp =
-        spec.hp ?? (spec.kind === 'sentinel' ? 220 : spec.kind === 'beetle' ? 76 : spec.kind === 'wisp' ? 52 : 38);
+        spec.hp ?? (spec.variant === 'bandit' ? 58 : spec.kind === 'sentinel' ? 220 : spec.kind === 'beetle' ? 76 : spec.kind === 'wisp' ? 52 : 38);
       const name =
         spec.name ??
-        (spec.kind === 'sentinel'
+        (spec.variant === 'bandit' ? 'Rustcloak Raider' : spec.kind === 'sentinel'
           ? 'Mirror Colossus'
           : spec.kind === 'beetle'
             ? 'Horn-Beetle'
@@ -518,8 +583,203 @@ export class EnemyManager {
         coreMesh: vis.coreMesh,
         flashMats: vis.flashMats,
       };
+      if (spec.weapon) this.arm(ent, spec.weapon);
+      ent.circle = idx % 2 ? 1 : -1;
       this.enemies.push(ent);
       return ent;
+    }
+  }
+
+  /** Put a weapon in a raider's right hand. */
+  arm(e: EnemyEntity, id: string): void {
+    this.disarm(e, false);
+    e.weapon = id;
+    const m = this.armory?.model(id);
+    if (m && e.armR) {
+      m.position.set(0, -0.54, 0.08);
+      m.rotation.set(Math.PI * 0.48, 0, 0);
+      e.armR.add(m);
+      e.weaponObj = m;
+    }
+  }
+
+  /** Take the weapon out of a raider's hand, optionally leaving it on the ground. */
+  disarm(e: EnemyEntity, drop: boolean): void {
+    if (e.weaponObj) e.weaponObj.removeFromParent();
+    e.weaponObj = undefined;
+    if (drop && e.weapon && this.armory) {
+      const a = e.yaw + Math.PI * 0.5;
+      this.armory.drop(e.weapon, e.x + Math.sin(a) * 1.1, e.y, e.z + Math.cos(a) * 1.1);
+    }
+    e.weapon = undefined;
+  }
+
+  /** One raider's shout wakes the whole camp. */
+  private alertCamp(campId: string): void {
+    for (const o of this.enemies) {
+      if (o.dead || o.campId !== campId || o.state !== 'idle') continue;
+      o.state = 'chase';
+      o.stateTimer = 0.35 + Math.random() * 0.4;
+      o.alert = 1.1;
+    }
+  }
+
+  private static markTex: THREE.Texture | null = null;
+  private showAlert(e: EnemyEntity): void {
+    if (!e.alertMark) {
+      if (!EnemyManager.markTex) {
+        const c = document.createElement('canvas');
+        c.width = 64;
+        c.height = 64;
+        const g = c.getContext('2d')!;
+        g.fillStyle = '#ffd040';
+        g.strokeStyle = '#2a1408';
+        g.lineWidth = 6;
+        g.beginPath();
+        g.moveTo(32, 4);
+        g.lineTo(52, 32);
+        g.lineTo(32, 60);
+        g.lineTo(12, 32);
+        g.closePath();
+        g.fill();
+        g.stroke();
+        g.fillStyle = '#2a1408';
+        g.fillRect(28, 14, 8, 24);
+        g.fillRect(28, 43, 8, 8);
+        EnemyManager.markTex = new THREE.CanvasTexture(c);
+      }
+      e.alertMark = new THREE.Sprite(new THREE.SpriteMaterial({ map: EnemyManager.markTex, depthTest: false, transparent: true }));
+      e.alertMark.renderOrder = 10;
+      e.alertMark.scale.setScalar(0.55);
+      e.root.add(e.alertMark);
+    }
+    const t = e.alert ?? 0;
+    e.alertMark.visible = t > 0;
+    e.alertMark.position.y = e.height + 0.45 + Math.sin(t * 14) * 0.04;
+  }
+
+  /** How many raiders are mid-swing or just swung (only two press in at once, the rest circle). */
+  private swinging(): number {
+    let n = 0;
+    for (const o of this.enemies) if (o.variant === 'bandit' && !o.dead && (o.state === 'windup' || o.state === 'attack' || (o.state === 'recover' && o.stateTimer > 0.2))) n++;
+    return n;
+  }
+
+  /** Rustcloak raider: spot, shout, grab a weapon if empty-handed, then fight as a pack. */
+  private banditThink(e: EnemyEntity, dist: number, toPlayerYaw: number, px: number, py: number, pz: number, simDt: number, cb: EnemyUpdateCallbacks): void {
+    if (e.weapon && !e.weaponObj && this.armory && e.animTime % 1 < simDt) this.arm(e, e.weapon);
+    const stats = e.weapon && this.armory ? this.armory.stats(e.weapon) : { damage: 1, reach: 0 };
+    const reach = 1.7 + stats.reach;
+    const armR = e.armR;
+    const step = (tx: number, tz: number, speed: number) => {
+      const d = Math.hypot(tx - e.x, tz - e.z);
+      if (d < 0.05) return;
+      e.vx += ((tx - e.x) / d) * speed * 6 * simDt;
+      e.vz += ((tz - e.z) / d) * speed * 6 * simDt;
+      e.body.position.y = Math.abs(Math.sin(e.animTime * 9)) * 0.06;
+      if (e.armL) e.armL.rotation.x = Math.sin(e.animTime * 9) * 0.5;
+      if (armR && e.state === 'chase') armR.rotation.x = -Math.sin(e.animTime * 9) * 0.3 - (e.weapon ? 0.3 : 0);
+    };
+    if (e.state === 'idle') {
+      // around the fire: shift weight, look about
+      e.body.rotation.z = Math.sin(e.animTime * 0.8) * 0.03;
+      if (armR) armR.rotation.x = -0.15;
+      if (dist < 15 || (dist < 24 && e.hp < e.maxHp)) {
+        e.state = 'chase';
+        e.stateTimer = 0.55;
+        e.alert = 1.2;
+        e.yaw = toPlayerYaw;
+        cb.onTelegraph();
+      }
+      return;
+    }
+    if (e.state === 'chase') {
+      e.body.rotation.z = 0;
+      if (e.stateTimer > 0) {
+        // the shout: arms up, then go
+        e.yaw = dampAngle(e.yaw, toPlayerYaw, 8, simDt);
+        if (e.armL) e.armL.rotation.x = -2.4;
+        if (armR) armR.rotation.x = -2.4;
+        return;
+      }
+      if (dist > 34) {
+        e.state = 'idle';
+        e.seek = null;
+        return;
+      }
+      // empty-handed: look for something to fight with
+      if (!e.weapon && this.armory) {
+        e.seekCheck = (e.seekCheck ?? 0) - simDt;
+        if (!e.seek && e.seekCheck <= 0) {
+          e.seekCheck = 0.6;
+          const w = this.armory.find(e.x, e.z, 16);
+          if (w && Math.hypot(w.x - e.homeX, w.z - e.homeZ) < 26) e.seek = w;
+        }
+        if (e.seek) {
+          const sd = Math.hypot(e.seek.x - e.x, e.seek.z - e.z);
+          e.yaw = dampAngle(e.yaw, Math.atan2(e.seek.x - e.x, e.seek.z - e.z), 8, simDt);
+          if (sd < 1.0) {
+            const w = e.seek;
+            e.seek = null;
+            const got = this.armory.find(w.x, w.z, 0.6);
+            if (got && got.ref === w.ref && this.armory.take(w.ref)) {
+              this.arm(e, got.id);
+              e.state = 'recover';
+              e.stateTimer = 0.45;
+              if (armR) armR.rotation.x = 0.6;
+              cb.spawnParticles(e.x, e.y + 0.4, e.z, 0xffe6a0, 6, 2);
+            }
+          } else step(e.seek.x, e.seek.z, 6.2);
+          return;
+        }
+      }
+      e.yaw = dampAngle(e.yaw, toPlayerYaw, 7, simDt);
+      if (dist < reach + 0.5 && Math.abs(py - e.y) < 1.8 && this.swinging() < 2 && this.tokenPool.request(e.id)) {
+        e.state = 'windup';
+        e.stateTimer = e.weapon === 'club' || e.weapon === 'bone' || e.weapon === 'long' ? 0.7 : 0.52;
+        e.attackDidHit = false;
+        cb.onTelegraph();
+        return;
+      }
+      // close in if there is room to swing, else circle at a wary distance and wait a turn
+      const room = this.swinging() < 2;
+      const ring = room ? reach * 0.8 : 5;
+      const around = Math.atan2(e.x - px, e.z - pz) + (room ? 0 : (e.circle ?? 1) * 0.9);
+      step(px + Math.sin(around) * ring, pz + Math.cos(around) * ring, room ? 5.6 : 4.8);
+      return;
+    }
+    if (e.state === 'windup') {
+      e.yaw = dampAngle(e.yaw, toPlayerYaw, 6, simDt);
+      if (armR) armR.rotation.x += (-2.5 - armR.rotation.x) * Math.min(1, simDt * 10);
+      e.body.rotation.x = -0.08;
+      if (e.stateTimer <= 0) {
+        e.state = 'attack';
+        e.stateTimer = 0.32;
+        e.vx += Math.sin(e.yaw) * 6.5;
+        e.vz += Math.cos(e.yaw) * 6.5;
+      }
+      return;
+    }
+    if (e.state === 'attack') {
+      const k = 1 - Math.max(0, e.stateTimer) / 0.32;
+      if (armR) armR.rotation.x = -2.5 + k * 3.4;
+      e.body.rotation.x = 0.12 * k;
+      if (!e.attackDidHit && k > 0.35) {
+        e.attackDidHit = true;
+        const ahead = Math.cos(toPlayerYaw - e.yaw);
+        if (dist < reach + 0.55 && ahead > 0.35 && Math.abs(py - e.y) < 1.6) cb.onPlayerDamaged(stats.damage, e.x, e.z, e, false);
+      }
+      if (e.stateTimer <= 0) {
+        e.state = 'recover';
+        e.stateTimer = 0.75;
+        this.tokenPool.release(e.id);
+      }
+      return;
+    }
+    if (e.state === 'recover') {
+      e.body.rotation.x *= 0.85;
+      if (armR) armR.rotation.x += (-0.3 - armR.rotation.x) * Math.min(1, simDt * 6);
+      if (e.stateTimer <= 0) e.state = 'chase';
     }
   }
 
@@ -604,6 +864,13 @@ export class EnemyManager {
       return true;
     }
 
+    // a sneak attack wakes the victim, and the rest of the camp hears it
+    if (e.state === 'idle') {
+      e.state = 'chase';
+      e.stateTimer = e.variant === 'bandit' ? 0.4 : 0;
+      e.alert = 1.1;
+    }
+    if (e.campId) this.alertCamp(e.campId);
     const mult = e.state === 'stunned' || opts?.isCrit ? 1.8 : 1;
     e.hp = Math.max(0, e.hp - Math.round(damage * mult));
     e.hitFlash = 0.1;
@@ -612,6 +879,8 @@ export class EnemyManager {
     e.vz += kbZ * kbScale;
 
     if (opts?.stunDuration && opts.stunDuration > 0 && e.hp > 0) {
+      // a hard knock can send a raider's weapon flying (they'll go and fetch it, or another)
+      if (e.weapon && Math.random() < 0.4) this.disarm(e, true);
       e.state = 'stunned';
       e.stateTimer = opts.stunDuration;
       this.tokenPool.release(e.id);
@@ -785,6 +1054,12 @@ export class EnemyManager {
 
       e.stateTimer -= simDt;
 
+      const wasIdle = e.state === 'idle';
+      if (e.alert !== undefined) {
+        e.alert = Math.max(0, e.alert - realDt);
+        this.showAlert(e);
+      }
+
       // Per-archetype AI state machine
       if (e.state === 'stunned') {
         const flips = e.kind === 'beetle' && (!e.variant || e.variant === 'crab');
@@ -795,6 +1070,8 @@ export class EnemyManager {
           e.body.rotation.z = 0;
           e.body.position.y = 0;
         }
+      } else if (e.variant === 'bandit') {
+        this.banditThink(e, dist, toPlayerYaw, px, py, pz, simDt, cb);
       } else if (e.kind === 'slime') {
         // Policy 1: Bouncy Chaser with squash telegraph lunge
         if (e.state === 'idle') {
@@ -1007,6 +1284,11 @@ export class EnemyManager {
             e.stateTimer = 1.1;
           }
         }
+      }
+
+      if (wasIdle && e.state !== 'idle' && e.campId) {
+        if (e.alert === undefined) e.alert = 1.0;
+        this.alertCamp(e.campId);
       }
 
       // Apply movement & leash softly to home territory + stay above water
