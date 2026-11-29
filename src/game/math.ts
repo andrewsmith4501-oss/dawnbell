@@ -1132,6 +1132,16 @@ export function getRegionName(x: number, z: number): string {
   return BIOME_SEEDS[s.seed].name;
 }
 
+/** True inside a town, village or city (district zones and village/city landmarks), for music. */
+export function isTownAt(x: number, z: number): boolean {
+  for (const t of TOWN_ZONES) if (Math.hypot(x - t.x, z - t.z) < t.r) return true;
+  for (let i = 0; i < LANDMARKS.length; i++) {
+    const lm = LANDMARKS[i];
+    if ((lm.kind === 'village' || lm.kind === 'city') && Math.hypot(x - lm.x, z - lm.z) <= lm.radius + 6) return true;
+  }
+  return false;
+}
+
 /** Name of the region a real-world point belongs to, if any (for quests and music). */
 export function regionIdAt(x: number, z: number): string | null {
   const r: RegionDef | null = worldRegion(x, z);

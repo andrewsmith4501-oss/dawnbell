@@ -959,8 +959,9 @@ export class EnemyManager {
     pz: number,
     cb: EnemyUpdateCallbacks,
     colliders?: SolidCollider[]
-  ): { anyAggro: boolean; imminentThreat: EnemyEntity | null } {
+  ): { anyAggro: boolean; aggroCount: number; imminentThreat: EnemyEntity | null } {
     let anyAggro = false;
+    let aggroCount = 0;
     let imminentThreat: EnemyEntity | null = null;
 
     for (let i = 0; i < this.enemies.length; i++) {
@@ -1042,7 +1043,10 @@ export class EnemyManager {
       const toPlayerYaw = Math.atan2(dx, dz);
       const aggroRange = e.kind === 'sentinel' ? 28 : e.kind === 'wisp' ? 21 : 17;
 
-      if (dist < aggroRange) anyAggro = true;
+      if (dist < aggroRange) {
+        anyAggro = true;
+        aggroCount++;
+      }
       if (e.state === 'windup' || e.state === 'attack') {
         if (dist < 6.2) imminentThreat = e;
       }
@@ -1415,7 +1419,7 @@ export class EnemyManager {
       }
     }
 
-    return { anyAggro, imminentThreat };
+    return { anyAggro, aggroCount, imminentThreat };
   }
 }
 
