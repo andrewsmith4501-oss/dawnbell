@@ -781,6 +781,9 @@ export class PoiStreamer {
     if (solved()) {
       if (chest.sealRing) chest.sealRing.visible = false;
     }
+    this.action(b, `${p.id}_seal`, p.x, chest.y, p.z, 2.6, () => (solved() ? null : 'Sealed: read the tablet, then touch the 4 pillars in order'), () =>
+      this.host.toast('Read the stone tablet just outside the ring, then touch the pillars in the order its riddle gives.', 4)
+    );
     for (const key of ['N', 'E', 'S', 'W'] as const) {
       const d = dirs[key];
       const x = p.x + d.dx * R;

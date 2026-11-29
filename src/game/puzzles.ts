@@ -8,6 +8,8 @@ export interface PuzzleDef {
   x: number;
   z: number;
   hint: string;
+  /** Short words for the sealed chest's prompt */
+  prompt: string;
   rewardText: string;
 }
 
@@ -26,6 +28,7 @@ export const PUZZLE_DEFS: Record<PuzzleId, PuzzleDef> = {
     x: -5.2,
     z: 22.8,
     hint: 'Strike or shoot the three roadside bells from dawn to dusk: Gold, then Teal, then Coral.',
+    prompt: 'ring the 3 bells beside it, Gold, Teal, Coral',
     rewardText: 'Resonance Relic Chest: +10 Arrows · +45 Marks · +1 Apple',
   },
   stasis_socket: {
@@ -35,6 +38,7 @@ export const PUZZLE_DEFS: Record<PuzzleId, PuzzleDef> = {
     x: 13.2,
     z: 29.0,
     hint: 'Lock the Ancient Stillstone Boulder upslope (2 + F), strike it toward the glowing floor seal, and launch it into the socket.',
+    prompt: 'roll the stone boulder uphill into the socket',
     rewardText: 'Stillstone Vault Chest: +1 Heartstone · +40 Marks',
   },
   dawn_braziers: {
@@ -43,7 +47,8 @@ export const PUZZLE_DEFS: Record<PuzzleId, PuzzleDef> = {
     region: 'Dawnbell Spire Courtyard',
     x: 0,
     z: 7.6,
-    hint: 'Ignite all three stone braziers ringing the Dawnbell Spire with Ember Bombs (1 + F) or your Dawn Lamp (E).',
+    hint: 'Light the three stone fire bowls around the Dawnbell Spire: two on the south side, one on the north. Walk up to each one and press E (or throw an Ember Bomb, 1 + F).',
+    prompt: 'light the 3 fire bowls around the Spire (E at each)',
     rewardText: 'Spire Brazier Chest: +15 Arrows · +55 Marks · +2 Apples',
   },
 };

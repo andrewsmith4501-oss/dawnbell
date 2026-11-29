@@ -118,6 +118,7 @@ import {
   igniteDawnBrazier,
   countSolvedPuzzles,
   isPuzzleSolved,
+  PUZZLE_DEFS,
 } from './puzzles';
 
 export type GameState = 'title' | 'playing' | 'paused' | 'gameover';
@@ -3554,7 +3555,7 @@ export class DawnbellEngine {
         this.promptLabel = campLocked
           ? 'Defeat camp monsters to unlock'
           : puzzleLocked
-            ? 'Solve the nearby Ancient Puzzle to unlock'
+            ? `Sealed: ${PUZZLE_DEFS[ch.puzzleId!].prompt}`
             : 'Open Treasure Chest';
         this.nearestInteractAction = () => {
           if (campLocked) {
@@ -3562,7 +3563,7 @@ export class DawnbellEngine {
             return;
           }
           if (puzzleLocked) {
-            this.showToast('Solve the nearby Ancient Puzzle (check Quest Journal [I]) to break this seal!', 2.8);
+            this.showToast(PUZZLE_DEFS[ch.puzzleId!].hint, 5);
             return;
           }
           ch.opened = true;
