@@ -22,15 +22,15 @@ export interface Landmark {
   fastTravel?: boolean;
 }
 
-export const WORLD_PLAY_RADIUS = 190;
-export const WORLD_EXTENT = 300;
-export const WATER_Y = -0.35;
+import { POCKET_X, REGIONS, REGION_BY_ID, toWorld, worldRegion, regionWeight, type RegionDef } from './layout';
+export { POCKET_X };
 
-/**
- * Interiors and dungeons are built in a "pocket" area far outside the overworld
- * (x beyond POCKET_X). Terrain there is a flat floor at y = 0, so all ground logic just works.
- */
-export const POCKET_X = 600;
+/** The old design map's radius (region content is authored inside it). */
+export const DESIGN_RADIUS = 190;
+/** How far from the middle of the world the player can go (the open sea beyond the continent). */
+export const WORLD_PLAY_RADIUS = 2600;
+export const WORLD_EXTENT = 2700;
+export const WATER_Y = -0.35;
 
 /** The Saltmarrow Coast on the east edge of the map */
 export const COAST = { townX: 150, townZ: -8, pierZ: -4, pierEndX: 182, lightX: 178, lightZ: 18, isletX: 182, isletZ: -26 };
@@ -50,7 +50,8 @@ export function setPocketHooks(floor: (x: number, z: number) => number, name: (x
   pocketNameFn = name;
 }
 
-export const LANDMARKS: Landmark[] = [
+/** Landmarks in design coordinates (moved to the real world in LANDMARKS below). */
+export const DESIGN_LANDMARKS: Landmark[] = [
   { id: 'overlook', name: 'Awakening Overlook', kind: 'overlook', x: 0, z: 46, radius: 12, accent: '#72d266' },
   { id: 'spire', name: 'The Dawnbell Spire', kind: 'spire', x: 0, z: 0, radius: 13, accent: '#f0c65a', fastTravel: true },
   { id: 'village', name: 'Brackenford Keep', kind: 'village', x: 26, z: 22, radius: 19, accent: '#e08a4a', fastTravel: true },
@@ -185,7 +186,7 @@ const ROAD_SEGMENTS: Array<[number, number, number, number]> = [
   [-56, 66, -96, 96],
 ];
 
-export function getRoadFactor(x: number, z: number): number {
+export function designRoadFactor(x: number, z: number): number {
   let minD = 999;
   for (let i = 0; i < ROAD_SEGMENTS.length; i++) {
     const s = ROAD_SEGMENTS[i];
@@ -205,7 +206,7 @@ export function getRiverLumX(z: number): number {
 /**
  * Deterministic, sculpted vast Gielinor + Dawnbell open-world heightfield.
  */
-export function getTerrainHeight(x: number, z: number): number {
+export function designTerrainHeight(x: number, z: number): number {
   if (x > POCKET_X) return pocketFloorFn ? pocketFloorFn(x, z) : 0;
   const nLarge = (fbm2(x * 0.014 + 11.3, z * 0.014 + 7.1, 3) - 0.5) * 6.8;
   const nDetail = (valueNoise2(x * 0.075 - 4.2, z * 0.075 + 9.4) - 0.5) * 1.1;
@@ -415,27 +416,15 @@ export function getTerrainHeight(x: number, z: number): number {
     h = lerp(h, ch, cb * 0.8);
   }
 
-  // Natural outer realm rim: towering snow-dusted mountain wall on W/E/N-W and sparkling ocean on South & Far NE
-  const distFromCenter = Math.hypot(x, z);
-  if (distFromCenter > WORLD_PLAY_RADIUS - 12) {
-    const rimT = smoothstep(WORLD_PLAY_RADIUS - 12, WORLD_PLAY_RADIUS + 62, distFromCenter);
-    const angle = Math.atan2(z, x);
-    // Open sparkling sea along the southern bay (-SW to SE) and far NE coast; mountain ranges elsewhere
-    const seaArc = smoothstep(0.28, 0.9, Math.sin(angle) * 0.85 - 0.05);
-    const ridgeNoise = 20 + fbm2(x * 0.024, z * 0.024, 3) * 34;
-    const outerTarget = lerp(ridgeNoise, -3.5, seaArc);
-    h = lerp(h, outerTarget, rimT);
-  }
-
   return h;
 }
 
-export function getTerrainNormal(x: number, z: number): { x: number; y: number; z: number } {
+export function designTerrainNormal(x: number, z: number): { x: number; y: number; z: number } {
   const eps = 0.55;
-  const hL = getTerrainHeight(x - eps, z);
-  const hR = getTerrainHeight(x + eps, z);
-  const hD = getTerrainHeight(x, z - eps);
-  const hU = getTerrainHeight(x, z + eps);
+  const hL = designTerrainHeight(x - eps, z);
+  const hR = designTerrainHeight(x + eps, z);
+  const hD = designTerrainHeight(x, z - eps);
+  const hU = designTerrainHeight(x, z + eps);
   const nx = hL - hR;
   const ny = 2 * eps;
   const nz = hD - hU;
@@ -443,9 +432,9 @@ export function getTerrainNormal(x: number, z: number): { x: number; y: number; 
   return { x: nx * inv, y: ny * inv, z: nz * inv };
 }
 
-export function getBiomeAt(x: number, z: number): BiomeId {
+export function designBiomeAt(x: number, z: number): BiomeId {
   if (x > POCKET_X) return 'village';
-  const h = getTerrainHeight(x, z);
+  const h = designTerrainHeight(x, z);
   if (h < WATER_Y + 0.08) return 'lake';
   const warp = (valueNoise2(x * 0.035 + 4, z * 0.035 - 7) - 0.5) * 22;
   if (x > 128) {
@@ -471,15 +460,15 @@ export function getBiomeAt(x: number, z: number): BiomeId {
   return 'meadow';
 }
 
-export function getRegionName(x: number, z: number): string {
+export function designRegionName(x: number, z: number): string {
   if (x > POCKET_X) return pocketNameFn ? pocketNameFn(x, z) : 'Indoors';
-  for (let i = 0; i < LANDMARKS.length; i++) {
-    const lm = LANDMARKS[i];
+  for (let i = 0; i < DESIGN_LANDMARKS.length; i++) {
+    const lm = DESIGN_LANDMARKS[i];
     if (Math.hypot(x - lm.x, z - lm.z) <= lm.radius + 4) {
       return lm.name;
     }
   }
-  const biome = getBiomeAt(x, z);
+  const biome = designBiomeAt(x, z);
   switch (biome) {
     case 'desert':
       return 'Sunscorch Desert';
@@ -502,4 +491,552 @@ export function getRegionName(x: number, z: number): string {
     default:
       return 'The Whisperwood';
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// THE WIDE WORLD: a continent about 4.5 km across. Hand-built regions (see layout.ts) are set
+// into procedurally shaped land: meadows, forests, hills, high mountains, desert, marsh, badlands
+// and mesas, linked by long roads and ringed by the open sea.
+// ---------------------------------------------------------------------------------------------
+
+export type LandKind = 'meadow' | 'plains' | 'forest' | 'hills' | 'alpine' | 'desert' | 'swamp' | 'wilds' | 'canyon';
+
+interface BiomeSeed {
+  x: number;
+  z: number;
+  kind: LandKind;
+  name: string;
+}
+
+/** Biome seeds. The first ten sit on the hand-built regions so the land around each one matches it. */
+export const BIOME_SEEDS: BiomeSeed[] = [
+  { x: 8, z: -4, kind: 'meadow', name: 'The Whisperwood' },
+  { x: -90, z: -780, kind: 'plains', name: 'The Crownlands' },
+  { x: 300, z: -1430, kind: 'wilds', name: 'The Ashen Wilds' },
+  { x: -830, z: 880, kind: 'meadow', name: 'The Tidewater Downs' },
+  { x: 960, z: 700, kind: 'desert', name: 'Sunscorch Desert' },
+  { x: 740, z: -250, kind: 'canyon', name: 'The Redrock Mesas' },
+  { x: 1500, z: 40, kind: 'meadow', name: 'The Saltmarrow Coast' },
+  { x: -560, z: 90, kind: 'forest', name: 'The Elderwood' },
+  { x: -1180, z: -300, kind: 'alpine', name: 'Frostrise Peaks' },
+  { x: -780, z: -720, kind: 'swamp', name: 'The Gloaming Fen' },
+  // The wide wild lands between
+  { x: -300, z: -330, kind: 'forest', name: 'The Thornwood' },
+  { x: 380, z: 320, kind: 'forest', name: 'Hazelmere Forest' },
+  { x: 320, z: -760, kind: 'hills', name: 'The Greyfang Hills' },
+  { x: -260, z: 620, kind: 'hills', name: 'The Cobble Downs' },
+  { x: -1060, z: 420, kind: 'forest', name: 'The Silverbirch Wood' },
+  { x: -700, z: -1360, kind: 'alpine', name: 'The Rimeback Mountains' },
+  { x: -1520, z: -720, kind: 'alpine', name: 'The Rimeback Mountains' },
+  { x: -1560, z: 160, kind: 'alpine', name: 'The Westwall Peaks' },
+  { x: 840, z: -1060, kind: 'canyon', name: 'The Cinder Badlands' },
+  { x: 1160, z: -640, kind: 'forest', name: 'The Gullwind Pines' },
+  { x: 200, z: 1060, kind: 'plains', name: 'The Amberfield Plains' },
+  { x: 1380, z: 1060, kind: 'desert', name: 'The Glimmer Dunes' },
+  { x: -380, z: 1260, kind: 'forest', name: 'The Fernhollow' },
+  { x: 660, z: 1320, kind: 'hills', name: 'The Sunfold Hills' },
+  { x: -120, z: -1220, kind: 'hills', name: 'The Northmarch Hills' },
+  { x: 1120, z: 260, kind: 'plains', name: 'The Brinefield Meadows' },
+  { x: -1320, z: 840, kind: 'forest', name: 'The Mossdeep Wood' },
+  { x: 480, z: -480, kind: 'meadow', name: 'The Harrowfield' },
+  { x: -480, z: -300, kind: 'meadow', name: 'The Owlbrook Vale' },
+  { x: 620, z: 760, kind: 'plains', name: 'The Dusty Reach' },
+  { x: 420, z: -1900, kind: 'wilds', name: 'The Ashen Wilds' },
+  { x: -220, z: -1620, kind: 'alpine', name: 'The Northmarch Crags' },
+];
+
+/** How thickly each kind of land is wooded (0..1). */
+export const FOREST_DENSITY: Record<LandKind, number> = {
+  meadow: 0.34,
+  plains: 0.1,
+  forest: 1,
+  hills: 0.4,
+  alpine: 0.3,
+  desert: 0.015,
+  swamp: 0.5,
+  wilds: 0.12,
+  canyon: 0.05,
+};
+
+function ridged(x: number, z: number, octaves: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    const n = 1 - Math.abs(valueNoise2(x * freq + i * 19.1, z * freq - i * 7.3) * 2 - 1);
+    sum += n * n * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.07;
+  }
+  return sum / norm;
+}
+
+/** Large shape and fine detail for one kind of land. */
+function kindHeight(kind: LandKind, x: number, z: number, out: { big: number; detail: number }): void {
+  const small = valueNoise2(x * 0.031 + 5.2, z * 0.031 - 3.7) - 0.5;
+  switch (kind) {
+    case 'meadow':
+      out.big = 2.6 + (fbm2(x * 0.0045 + 3.1, z * 0.0045 - 1.3, 3) - 0.5) * 16;
+      out.detail = small * 2.2;
+      return;
+    case 'plains':
+      out.big = 2.3 + (fbm2(x * 0.0038 + 9.1, z * 0.0038 + 2.3, 2) - 0.5) * 7;
+      out.detail = small * 1.2;
+      return;
+    case 'forest':
+      out.big = 3.2 + (fbm2(x * 0.005 - 4.4, z * 0.005 + 6.6, 3) - 0.5) * 21;
+      out.detail = small * 2.4;
+      return;
+    case 'hills': {
+      out.big = 5 + ridged(x * 0.0034 + 2.2, z * 0.0034 - 8.1, 3) * 38;
+      out.detail = small * 2.8;
+      return;
+    }
+    case 'alpine': {
+      const r = ridged(x * 0.0027 - 1.7, z * 0.0027 + 3.9, 4);
+      out.big = 10 + Math.pow(r, 1.45) * 128;
+      out.detail = (fbm2(x * 0.02, z * 0.02, 2) - 0.5) * 7;
+      return;
+    }
+    case 'desert':
+      out.big = 3.4 + (fbm2(x * 0.0048 + 1.9, z * 0.0048 - 6.2, 2) - 0.5) * 10;
+      out.detail = Math.sin(x * 0.045 + z * 0.026) * 2.1 + Math.cos(z * 0.041 - x * 0.019) * 1.5 + small;
+      return;
+    case 'swamp':
+      out.big = 0.55 + (fbm2(x * 0.006 + 4.4, z * 0.006 + 4.4, 2) - 0.5) * 2.6;
+      out.detail = (valueNoise2(x * 0.045, z * 0.045) - 0.47) * 1.9;
+      return;
+    case 'wilds':
+      out.big = 4.5 + (fbm2(x * 0.0058 + 3.3, z * 0.0058 - 2.2, 3) - 0.5) * 26 + ridged(x * 0.004, z * 0.004, 2) * 12;
+      out.detail = small * 3.4;
+      return;
+    case 'canyon': {
+      const raw = (fbm2(x * 0.0062 - 7.7, z * 0.0062 + 1.1, 3) - 0.36) * 46;
+      const step = 6;
+      const k = raw / step;
+      const fl = Math.floor(k);
+      const stepped = (fl + smoothstep(0.72, 0.95, k - fl)) * step;
+      out.big = 3 + Math.max(0, stepped);
+      out.detail = small * 1.1;
+      return;
+    }
+  }
+}
+
+/** Distance from the middle of the world to the coastline, by compass angle. */
+export function shoreRadius(theta: number): number {
+  let r =
+    1900 +
+    230 * Math.sin(2 * theta + 0.7) +
+    150 * Math.sin(5 * theta + 2.1) +
+    70 * Math.sin(11 * theta + 0.3) +
+    35 * Math.sin(23 * theta + 1.7);
+  // Keep the Saltmarrow Coast's beach where the town expects it
+  const dE = angleDiff(0.027, theta);
+  r = lerp(r, 1508 / Math.max(0.6, Math.cos(theta)), Math.exp(-Math.pow(dE / 0.14, 2)));
+  // The Wizards' bay opens onto the south-western sea
+  const dW = angleDiff(2.327, theta);
+  r = lerp(r, 1255, Math.exp(-Math.pow(dW / 0.16, 2)));
+  return r;
+}
+
+// ---- World roads --------------------------------------------------------------------------
+
+/** Long roads between regions: [regionId, designX, designZ] ends (on the region's edge). */
+const ROAD_ROUTES: Array<{ a: [string, number, number]; b: [string, number, number]; via?: Array<[number, number]> }> = [
+  { a: ['heart', -3.5, -78], b: ['highcrown', -4.5, -82], via: [[-60, -300], [-20, -560]] },
+  { a: ['highcrown', 10, -126], b: ['wilds', 16, -130], via: [[60, -1000], [180, -1240]] },
+  { a: ['heart', 67, 41], b: ['desert', 72, 46], via: [[300, 230], [640, 470]] },
+  { a: ['heart', 80, -18], b: ['quarry', 86, -21], via: [[330, -120], [560, -260]] },
+  { a: ['quarry', 128, -26], b: ['coast', 132, -6], via: [[980, -200], [1250, -60]] },
+  { a: ['heart', -64, 9], b: ['circle', -70, 8], via: [[-260, 40]] },
+  { a: ['circle', -87, -8], b: ['fen', -97.5, -50], via: [[-640, -260], [-740, -480]] },
+  { a: ['heart', -35, 58], b: ['wizard', -66, 73.5], via: [[-250, 330], [-560, 640]] },
+  { a: ['circle', -98, 4], b: ['frost', -112, -18], via: [[-820, 0], [-1030, -180]] },
+  { a: ['highcrown', -28, -104], b: ['fen', -76, -78], via: [[-330, -800], [-560, -760]] },
+  { a: ['desert', 138, 52], b: ['coast', 150, 24], via: [[1240, 520], [1420, 260]] },
+];
+
+export const WORLD_ROADS: Array<Array<[number, number]>> = [];
+const ROAD_SEGS: Array<[number, number, number, number]> = [];
+const ROAD_CELL = 96;
+const roadGrid = new Map<number, number[]>();
+const cellKey = (cx: number, cz: number) => (cx + 1000) * 4096 + (cz + 1000);
+
+function buildRoads(): void {
+  for (let ri = 0; ri < ROAD_ROUTES.length; ri++) {
+    const rt = ROAD_ROUTES[ri];
+    const ra = REGION_BY_ID[rt.a[0]];
+    const rb = REGION_BY_ID[rt.b[0]];
+    const A: [number, number] = [rt.a[1] + ra.wx - ra.cx, rt.a[2] + ra.wz - ra.cz];
+    const B: [number, number] = [rt.b[1] + rb.wx - rb.cx, rt.b[2] + rb.wz - rb.cz];
+    const ctrl: Array<[number, number]> = [A, ...(rt.via ?? []), B];
+    const pts: Array<[number, number]> = [];
+    for (let k = 0; k < ctrl.length - 1; k++) {
+      const [x0, z0] = ctrl[k];
+      const [x1, z1] = ctrl[k + 1];
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      const n = Math.max(1, Math.ceil(len / 42));
+      const px = -(z1 - z0) / (len || 1);
+      const pz = (x1 - x0) / (len || 1);
+      for (let i = 0; i < n; i++) {
+        const t = i / n;
+        // Gentle meanders, none at the ends so roads meet the towns cleanly
+        const env = Math.sin(t * Math.PI);
+        const wob =
+          k === 0 && i === 0
+            ? 0
+            : (Math.sin(t * 6.1 + ri * 1.7 + k) * 0.6 + Math.sin(t * 13.3 + ri * 3.1) * 0.25) * Math.min(38, len * 0.05) * env;
+        pts.push([x0 + (x1 - x0) * t + px * wob, z0 + (z1 - z0) * t + pz * wob]);
+      }
+    }
+    pts.push(B);
+    WORLD_ROADS.push(pts);
+    for (let i = 0; i < pts.length - 1; i++) {
+      ROAD_SEGS.push([pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]]);
+    }
+  }
+  const pad = 8;
+  for (let si = 0; si < ROAD_SEGS.length; si++) {
+    const [ax, az, bx, bz] = ROAD_SEGS[si];
+    const cx0 = Math.floor((Math.min(ax, bx) - pad) / ROAD_CELL);
+    const cx1 = Math.floor((Math.max(ax, bx) + pad) / ROAD_CELL);
+    const cz0 = Math.floor((Math.min(az, bz) - pad) / ROAD_CELL);
+    const cz1 = Math.floor((Math.max(az, bz) + pad) / ROAD_CELL);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const key = cellKey(cx, cz);
+        let list = roadGrid.get(key);
+        if (!list) roadGrid.set(key, (list = []));
+        list.push(si);
+      }
+    }
+  }
+}
+buildRoads();
+
+/** Distance to the nearest wide-world road (999 when none is close). */
+export function worldRoadDistance(x: number, z: number): number {
+  const list = roadGrid.get(cellKey(Math.floor(x / ROAD_CELL), Math.floor(z / ROAD_CELL)));
+  if (!list) return 999;
+  let minD = 999;
+  for (let i = 0; i < list.length; i++) {
+    const s = ROAD_SEGS[list[i]];
+    const d = distToSegment(x, z, s[0], s[1], s[2], s[3]);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
+function worldRoadFactor(x: number, z: number): number {
+  const d = worldRoadDistance(x, z);
+  return d > 6 ? 0 : 1 - smoothstep(2.1, 4.8, d);
+}
+
+// ---- Level pads (set by poiLayout.ts) ---------------------------------------------------------
+
+export interface FlatPad {
+  x: number;
+  z: number;
+  r: number;
+  h: number;
+}
+const PAD_CELL = 128;
+const padGrid = new Map<number, FlatPad[]>();
+/** Register places where the land should be level (hamlets, camps...). Call once at start-up. */
+export function setFlatPads(pads: FlatPad[]): void {
+  padGrid.clear();
+  for (const pd of pads) {
+    const reach = pd.r + 18;
+    for (let cx = Math.floor((pd.x - reach) / PAD_CELL); cx <= Math.floor((pd.x + reach) / PAD_CELL); cx++)
+      for (let cz = Math.floor((pd.z - reach) / PAD_CELL); cz <= Math.floor((pd.z + reach) / PAD_CELL); cz++) {
+        const key = cellKey(cx, cz);
+        let list = padGrid.get(key);
+        if (!list) padGrid.set(key, (list = []));
+        list.push(pd);
+      }
+  }
+}
+
+// ---- Base land ------------------------------------------------------------------------------
+
+export interface LandSample {
+  h: number;
+  /** Strongest kind of land here */
+  kind: LandKind;
+  seed: number;
+  /** 0..1, how wooded */
+  forest: number;
+  road: number;
+  ocean: boolean;
+}
+
+const _kh = { big: 0, detail: 0 };
+const _w: number[] = new Array(BIOME_SEEDS.length).fill(0);
+const BLEND = 230;
+/** Width of the gentle apron of land around each hand-built region */
+const REGION_APRON = 190;
+/** Ground height each region's apron settles to (about the height of the region's own edge) */
+const REGION_PAD: Record<string, number> = {
+  heart: 3.2,
+  highcrown: 3.2,
+  wilds: 3,
+  wizard: 1.6,
+  desert: 3,
+  quarry: 3.4,
+  coast: 1.2,
+  circle: 3,
+  frost: 19,
+  fen: 0.6,
+};
+
+function sampleLand(x: number, z: number, out: LandSample): LandSample {
+  // Warp so biome borders wander instead of making straight lines
+  const wx = x + (fbm2(x * 0.0021 + 5.5, z * 0.0021 - 2.5, 2) - 0.5) * 520;
+  const wz = z + (fbm2(x * 0.0021 - 8.5, z * 0.0021 + 3.5, 2) - 0.5) * 520;
+  let dmin = Infinity;
+  for (let i = 0; i < BIOME_SEEDS.length; i++) {
+    const s = BIOME_SEEDS[i];
+    const d = Math.hypot(wx - s.x, wz - s.z);
+    _w[i] = d;
+    if (d < dmin) dmin = d;
+  }
+  let sumW = 0;
+  let big = 0;
+  let detail = 0;
+  let forest = 0;
+  let bestW = -1;
+  let best = 0;
+  for (let i = 0; i < BIOME_SEEDS.length; i++) {
+    const t = 1 - (_w[i] - dmin) / BLEND;
+    if (t <= 0) {
+      _w[i] = 0;
+      continue;
+    }
+    const w = t * t;
+    _w[i] = w;
+    kindHeight(BIOME_SEEDS[i].kind, x, z, _kh);
+    big += _kh.big * w;
+    detail += _kh.detail * w;
+    forest += FOREST_DENSITY[BIOME_SEEDS[i].kind] * w;
+    sumW += w;
+    if (w > bestW) {
+      bestW = w;
+      best = i;
+    }
+  }
+  big /= sumW;
+  detail /= sumW;
+  forest /= sumW;
+
+  // Lakes in the green lands
+  const k = BIOME_SEEDS[best].kind;
+  if (k === 'meadow' || k === 'forest' || k === 'plains' || k === 'hills' || k === 'swamp') {
+    const L = fbm2(x * 0.0031 + 17.3, z * 0.0031 - 9.1, 2);
+    // Only in low ground, so lakes never sit at the bottom of deep pits in the hills
+    const lake = smoothstep(0.672, 0.715, L) * (1 - smoothstep(7, 14, big));
+    if (lake > 0) {
+      big = lerp(big, -3.2, lake);
+      detail *= 1 - lake;
+    }
+  }
+
+  // Settle the land into a broad apron around each hand-built region so it meets the region's
+  // own ground gently instead of with a cliff
+  for (let i = 0; i < REGIONS.length; i++) {
+    const rg = REGIONS[i];
+    const dx = x - rg.wx;
+    const dz = z - rg.wz;
+    const inner = rg.r * 1.02;
+    const outer = inner + REGION_APRON;
+    if (Math.abs(dx) > outer || Math.abs(dz) > outer) continue;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d >= outer) continue;
+    const f = 1 - smoothstep(inner, outer, d);
+    const pad = REGION_PAD[rg.id] ?? 3;
+    big = lerp(big, pad, f);
+    detail *= 1 - f * 0.7;
+  }
+
+  // Roads smooth out the bumps and ride over water on causeways
+  const road = worldRoadFactor(x, z);
+  let h = big + detail * (1 - road * 0.92);
+  if (road > 0) h = Math.max(h, lerp(h, 0.9, road));
+
+  // Level ground for hamlets, farms, ruins and camps
+  const pads = padGrid.get(cellKey(Math.floor(x / PAD_CELL), Math.floor(z / PAD_CELL)));
+  if (pads) {
+    for (let i = 0; i < pads.length; i++) {
+      const pd = pads[i];
+      const d = Math.hypot(x - pd.x, z - pd.z);
+      if (d < pd.r + 18) h = lerp(h, pd.h, 1 - smoothstep(pd.r, pd.r + 18, d));
+    }
+  }
+
+  // The coast and the open sea
+  const r = Math.hypot(x, z);
+  const c = shoreRadius(Math.atan2(z, x)) - r;
+  const shoreBase = c >= 0 ? 0.45 + c * 0.004 : Math.max(-16, 0.45 + c * 0.09);
+  const tShore = smoothstep(0, 140, c);
+  h = lerp(shoreBase, h, tShore);
+
+  out.h = h;
+  out.kind = k;
+  out.seed = best;
+  out.forest = forest * tShore;
+  out.road = c > 0 ? road : 0;
+  out.ocean = c < 0;
+  return out;
+}
+
+const _ls: LandSample = { h: 0, kind: 'meadow', seed: 0, forest: 0, road: 0, ocean: false };
+
+/** The wide-world land on its own, ignoring hand-built regions (for maps and far scenery). */
+export function landAt(x: number, z: number): LandSample {
+  return sampleLand(x, z, _ls);
+}
+
+// ---- Combined world queries -------------------------------------------------------------------
+
+/** Ground height anywhere in the real world (regions, wide world, or pocket rooms). */
+export function getTerrainHeight(x: number, z: number): number {
+  if (x > POCKET_X) return pocketFloorFn ? pocketFloorFn(x, z) : 0;
+  const reg = worldRegion(x, z);
+  if (reg) {
+    const w = regionWeight(reg, x, z);
+    if (w >= 1) return designTerrainHeight(x - reg.wx + reg.cx, z - reg.wz + reg.cz);
+    const base = sampleLand(x, z, _ls).h;
+    if (w <= 0) return base;
+    return lerp(base, designTerrainHeight(x - reg.wx + reg.cx, z - reg.wz + reg.cz), w);
+  }
+  return sampleLand(x, z, _ls).h;
+}
+
+export function getTerrainNormal(x: number, z: number): { x: number; y: number; z: number } {
+  const eps = 0.55;
+  const hL = getTerrainHeight(x - eps, z);
+  const hR = getTerrainHeight(x + eps, z);
+  const hD = getTerrainHeight(x, z - eps);
+  const hU = getTerrainHeight(x, z + eps);
+  const nx = hL - hR;
+  const ny = 2 * eps;
+  const nz = hD - hU;
+  const inv = 1 / Math.hypot(nx, ny, nz);
+  return { x: nx * inv, y: ny * inv, z: nz * inv };
+}
+
+export function landBiome(s: LandSample): BiomeId {
+  const h = s.h;
+  if (h < WATER_Y + 0.08) return 'lake';
+  if (s.kind === 'swamp') return 'swamp';
+  if (h < WATER_Y + 0.75 && s.kind !== 'desert') return 'shore';
+  switch (s.kind) {
+    case 'desert':
+      return 'desert';
+    case 'wilds':
+      return 'wilds';
+    case 'canyon':
+      return 'canyon';
+    case 'alpine':
+      return h > 58 ? 'snow' : h > 24 ? 'peak' : 'highland';
+    case 'hills':
+      return h > 36 ? 'peak' : 'highland';
+    default:
+      return h > 15 ? 'highland' : 'meadow';
+  }
+}
+
+export function getBiomeAt(x: number, z: number): BiomeId {
+  if (x > POCKET_X) return 'village';
+  const reg = worldRegion(x, z);
+  if (reg && regionWeight(reg, x, z) > 0.5) return designBiomeAt(x - reg.wx + reg.cx, z - reg.wz + reg.cz);
+  const s = sampleLand(x, z, _ls);
+  if (reg) s.h = getTerrainHeight(x, z);
+  return landBiome(s);
+}
+
+export function getRoadFactor(x: number, z: number): number {
+  if (x > POCKET_X) return 0;
+  const reg = worldRegion(x, z);
+  const wr = worldRoadFactor(x, z);
+  if (reg) {
+    const w = regionWeight(reg, x, z);
+    if (w > 0) return Math.max(designRoadFactor(x - reg.wx + reg.cx, z - reg.wz + reg.cz) * w, wr * (1 - w));
+  }
+  return wr;
+}
+
+/** Landmarks in the real world (fast travel, maps, region names). */
+export const LANDMARKS: Landmark[] = DESIGN_LANDMARKS.map((lm) => {
+  const p = toWorld(lm.x, lm.z);
+  return { ...lm, x: p.x, z: p.z };
+});
+
+export function getRegionName(x: number, z: number): string {
+  if (x > POCKET_X) return pocketNameFn ? pocketNameFn(x, z) : 'Indoors';
+  for (let i = 0; i < LANDMARKS.length; i++) {
+    const lm = LANDMARKS[i];
+    if (Math.hypot(x - lm.x, z - lm.z) <= lm.radius + 4) return lm.name;
+  }
+  const reg = worldRegion(x, z);
+  if (reg && regionWeight(reg, x, z) > 0.5) return designRegionName(x - reg.wx + reg.cx, z - reg.wz + reg.cz);
+  const s = sampleLand(x, z, _ls);
+  if (s.ocean) return 'The Open Sea';
+  if (s.h < WATER_Y) return 'A Quiet Lake';
+  return BIOME_SEEDS[s.seed].name;
+}
+
+/** Name of the region a real-world point belongs to, if any (for quests and music). */
+export function regionIdAt(x: number, z: number): string | null {
+  const r: RegionDef | null = worldRegion(x, z);
+  return r ? r.id : null;
+}
+export { REGIONS };
+
+export interface WorldPoint {
+  h: number;
+  biome: BiomeId;
+  road: number;
+  /** 0..1 how wooded the wide-world land is here (0 inside hand-built regions) */
+  forest: number;
+  kind: LandKind;
+  /** 0..1 how much of a hand-built region shows here */
+  region: number;
+  /** Design-map coordinates when inside a region (for region-specific colouring) */
+  dx: number;
+  dz: number;
+}
+
+/** Everything the terrain and flora builders need about one point, in one go. */
+export function sampleWorldPoint(x: number, z: number, out: WorldPoint): WorldPoint {
+  const reg = worldRegion(x, z);
+  const w = reg ? regionWeight(reg, x, z) : 0;
+  let land: LandSample | null = null;
+  if (w < 1) land = sampleLand(x, z, _ls);
+  if (reg && w > 0) {
+    const dx = x - reg.wx + reg.cx;
+    const dz = z - reg.wz + reg.cz;
+    const dh = designTerrainHeight(dx, dz);
+    out.h = land ? lerp(land.h, dh, w) : dh;
+    out.dx = dx;
+    out.dz = dz;
+    out.road = Math.max(designRoadFactor(dx, dz) * w, land ? land.road * (1 - w) : 0);
+    if (w > 0.5) out.biome = designBiomeAt(dx, dz);
+    else {
+      land!.h = out.h;
+      out.biome = landBiome(land!);
+    }
+  } else {
+    out.h = land!.h;
+    out.dx = NaN;
+    out.dz = NaN;
+    out.road = land!.road;
+    out.biome = landBiome(land!);
+  }
+  out.region = w;
+  out.forest = land ? land.forest * (1 - w) : 0;
+  out.kind = land ? land.kind : 'meadow';
+  return out;
 }

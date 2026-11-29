@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { addVoxelBox, buildTreasureChest } from '../voxelBuilder';
 import type { SolidCollider } from '../collision';
-import { WATER_Y, getTerrainHeight } from '../math';
+import { WATER_Y, designTerrainHeight as getTerrainHeight } from '../math';
 import type { EnemyEntity } from '../enemies';
 import { L, type SagaEnemySpec, type SagaSystem } from './saga';
 import { TILE, WALL_H, type BuiltRoom } from './rooms';

@@ -1,12 +1,11 @@
 import * as THREE from 'three';
 import {
-  WORLD_EXTENT,
-  WORLD_PLAY_RADIUS,
+  DESIGN_RADIUS as WORLD_PLAY_RADIUS,
   WATER_Y,
-  getTerrainHeight,
-  getTerrainNormal,
-  getBiomeAt,
-  getRoadFactor,
+  designTerrainHeight as getTerrainHeight,
+  designTerrainNormal as getTerrainNormal,
+  designBiomeAt as getBiomeAt,
+  designRoadFactor as getRoadFactor,
   getRiverLumX,
   hash2,
   clamp,
@@ -63,6 +62,8 @@ import {
 } from './voxelBuilder';
 import type { SolidCollider } from './collision';
 import { CollisionProxyRegistry } from './collisionProxies';
+import { relocateNode, relocateRecord, relocateColliders, type RelocateReport } from './relocate';
+import { designInsideRegion } from './layout';
 import type { ChimeBellColor, PuzzleId } from './puzzles';
 
 export type { SolidCollider };
@@ -242,7 +243,9 @@ export interface SignProp {
 export interface NpcProp {
   id: string;
   name: string;
-  role: 'warden' | 'herbalist' | 'blacksmith' | 'merchant' | 'wizard' | 'prospector';
+  role: 'warden' | 'herbalist' | 'blacksmith' | 'merchant' | 'wizard' | 'prospector' | 'local';
+  /** What a 'local' villager in the wide world says */
+  lines?: Array<{ speaker: string; text: string }>;
   x: number;
   y: number;
   z: number;
@@ -438,121 +441,8 @@ function buildSkyDome(): { mesh: THREE.Mesh; uniforms: SkyDomeUniforms } {
   return { mesh, uniforms };
 }
 
-function buildTerrainMesh(mats: MaterialLibrary): THREE.Mesh {
-  const segs = 192;
-  const size = WORLD_EXTENT * 2;
-  const geo = new THREE.PlaneGeometry(size, size, segs, segs);
-  geo.rotateX(-Math.PI / 2);
-
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(pos.count * 3);
-  const col = new THREE.Color();
-
-  const cGrassA = new THREE.Color('#429232');
-  const cGrassB = new THREE.Color('#53a83e');
-  const cClover = new THREE.Color('#6ac04c');
-  const cRoad = new THREE.Color('#c89a5e');
-  const cRoadD = new THREE.Color('#ab7d46');
-  const cSand = new THREE.Color('#dec488');
-  const cDesertA = new THREE.Color('#e6c478');
-  const cDesertB = new THREE.Color('#d6ae62');
-  const cSwampA = new THREE.Color('#3b5f42');
-  const cSwampB = new THREE.Color('#4b6b46');
-  const cWildsA = new THREE.Color('#3c3944');
-  const cWildsB = new THREE.Color('#4d4248');
-  const cWildsLava = new THREE.Color('#9c4428');
-  const cCliff = new THREE.Color('#686e7b');
-  const cCliffMoss = new THREE.Color('#4c7a3c');
-  const cCanyon = new THREE.Color('#aa764c');
-  const cCanyonStone = new THREE.Color('#766056');
-  const cLakeBed = new THREE.Color('#22506d');
-  const cPeakStone = new THREE.Color('#666d7a');
-  const cSnow = new THREE.Color('#eaf2fa');
-
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const h = getTerrainHeight(x, z);
-    pos.setY(i, h);
-
-    const n = getTerrainNormal(x, z);
-    const slope = 1 - n.y;
-    const road = getRoadFactor(x, z);
-    const biome = getBiomeAt(x, z);
-    const checker = ((Math.floor(x * 0.5) + Math.floor(z * 0.5)) & 1) === 0;
-    const jitter = (hash2(Math.floor(x * 0.5), Math.floor(z * 0.5)) - 0.5) * 0.075;
-
-    if (h < WATER_Y - 0.25) {
-      col.copy(cLakeBed);
-    } else if (biome === 'desert') {
-      col.copy(checker ? cDesertA : cDesertB);
-    } else if (biome === 'wilds') {
-      const wMix = clamp(1 - (Math.hypot((x - 32) * 0.85, (z + 152) * 0.95) - 34) / 22, 0.28, 1);
-      col.copy(cPeakStone).lerp(checker ? cWildsA : cWildsB, wMix);
-      if (wMix > 0.45 && hash2(Math.floor(x * 0.22), Math.floor(z * 0.22)) > 0.84) {
-        col.lerp(cWildsLava, 0.45 * wMix);
-      }
-    } else if (biome === 'snow') {
-      col.copy(cPeakStone).lerp(cSnow, clamp((h - 11) / 9, 0.32, 1));
-    } else if (biome === 'swamp') {
-      col.copy(checker ? cSwampA : cSwampB);
-    } else if (h < WATER_Y + 0.72) {
-      col.copy(cSand);
-    } else if (biome === 'peak' || h > 22) {
-      col.copy(cPeakStone).lerp(cSnow, clamp((h - 26) / 14, 0, 0.85));
-    } else if (biome === 'canyon') {
-      col.copy(checker ? cCanyon : cCanyonStone);
-    } else {
-      col.copy(checker ? cGrassA : cGrassB);
-      if (hash2(Math.floor(x * 0.35), Math.floor(z * 0.35)) > 0.7) {
-        col.lerp(cClover, 0.52);
-      }
-    }
-
-    if (slope > 0.22 && h > WATER_Y + 0.3) {
-      const cliffMix = clamp((slope - 0.22) * 3.2, 0, 1);
-      const rockTarget =
-        biome === 'canyon'
-          ? cCanyonStone
-          : biome === 'desert'
-            ? cDesertB
-            : biome === 'wilds'
-              ? cWildsA
-              : checker
-                ? cCliff
-                : cCliffMoss;
-      col.lerp(rockTarget, cliffMix);
-    }
-
-    if (road > 0.05 && h > WATER_Y + 0.35) {
-      col.lerp(checker ? cRoad : cRoadD, road * 0.88);
-    }
-
-    col.offsetHSL(0, 0, jitter);
-    colors[i * 3] = col.r;
-    colors[i * 3 + 1] = col.g;
-    colors[i * 3 + 2] = col.b;
-  }
-
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-
-  // Crisp micro-textured storybook ground overlay on top of vertex colors!
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: mats.texGround,
-    vertexColors: true,
-    roughness: 0.9,
-    metalness: 0.02,
-    flatShading: true,
-    bumpMap: mats.bumpStone,
-    bumpScale: 0.03,
-  });
-
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  return mesh;
-}
+/** Size of the water sheet that follows the camera */
+export const WATER_SHEET = 2400;
 
 function buildWaterMesh(sky?: SkyDomeUniforms): { mesh: THREE.Mesh; uniforms: { uTime: { value: number } } } {
   const uniforms = {
@@ -560,7 +450,7 @@ function buildWaterMesh(sky?: SkyDomeUniforms): { mesh: THREE.Mesh; uniforms: { 
     uSkyHorizon: sky ? sky.uHorizon : { value: new THREE.Color('#b6e0fc') },
     uSkyZenith: sky ? sky.uZenith : { value: new THREE.Color('#4d9ee8') },
   };
-  const geo = new THREE.PlaneGeometry(WORLD_EXTENT * 2.2, WORLD_EXTENT * 2.2, 96, 96);
+  const geo = new THREE.PlaneGeometry(WATER_SHEET, WATER_SHEET, 160, 160);
   geo.rotateX(-Math.PI / 2);
 
   const mat = new THREE.MeshStandardMaterial({
@@ -583,9 +473,10 @@ function buildWaterMesh(sky?: SkyDomeUniforms): { mesh: THREE.Mesh; uniforms: { 
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         transformed.y += sin(position.x * 0.45 + uTime * 1.8) * 0.026 + cos(position.z * 0.4 - uTime * 1.4) * 0.022
-                        + sin((position.x + position.z) * 0.9 + uTime * 2.6) * 0.01;
-         vWaterPos = transformed;
+         vec3 wpos = (modelMatrix * vec4(position, 1.0)).xyz;
+         transformed.y += sin(wpos.x * 0.45 + uTime * 1.8) * 0.026 + cos(wpos.z * 0.4 - uTime * 1.4) * 0.022
+                        + sin((wpos.x + wpos.z) * 0.9 + uTime * 2.6) * 0.01;
+         vWaterPos = vec3(wpos.x, transformed.y, wpos.z);
          vWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -628,51 +519,13 @@ function buildWaterMesh(sky?: SkyDomeUniforms): { mesh: THREE.Mesh; uniforms: { 
          #include <opaque_fragment>`
       );
   };
-  mat.customProgramCacheKey = () => 'dawnbell-water-v2';
+  mat.customProgramCacheKey = () => 'dawnbell-water-v3';
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.y = WATER_Y;
   mesh.receiveShadow = true;
   mesh.renderOrder = 1;
   return { mesh, uniforms };
-}
-
-function buildDistantMountains(mats: MaterialLibrary): THREE.Group {
-  const g = new THREE.Group();
-  const footMat = mats.getMat('#5a7688', { roughness: 0.94, bump: 'stone' });
-  const baseMat = mats.getMat('#688094', { roughness: 0.92, bump: 'stone', pattern: 'stone' });
-  const midMat = mats.getMat('#7f93a6', { roughness: 0.88, bump: 'stone' });
-  const snowMat = mats.getMat('#f0f6fc', { roughness: 0.82 });
-
-  // Broad, majestic 5-tier stepped alpine mountain range framing the vast 380m kingdom horizon!
-  const peakCount = 32;
-  for (let i = 0; i < peakCount; i++) {
-    const a = (i / peakCount) * Math.PI * 2 + (hash2(i, 41) - 0.5) * 0.12;
-    const dist = 252 + hash2(i, 42) * 32;
-    const mx = Math.cos(a) * dist;
-    const mz = Math.sin(a) * dist;
-    const w = 52 + hash2(i, 43) * 28;
-    const h = 28 + hash2(i, 44) * 26;
-
-    const mg = new THREE.Group();
-    mg.position.set(mx, -2.5, mz);
-    mg.rotation.y = a + (hash2(i, 45) - 0.5) * 0.6;
-
-    // 5 terraced pyramidal mountain tiers (broad base -> craggy shoulders -> snow peak)
-    addVoxelBox(mg, w, h * 0.3, w * 0.78, footMat, 0, h * 0.14, 0, false, false);
-    addVoxelBox(mg, w * 0.78, h * 0.28, w * 0.62, baseMat, w * 0.04, h * 0.4, -w * 0.03, false, false);
-    addVoxelBox(mg, w * 0.54, h * 0.24, w * 0.44, midMat, w * 0.06, h * 0.63, -w * 0.04, false, false);
-    addVoxelBox(mg, w * 0.32, h * 0.18, w * 0.28, snowMat, w * 0.07, h * 0.82, -w * 0.04, false, false);
-    addVoxelBox(mg, w * 0.15, h * 0.12, w * 0.14, snowMat, w * 0.07, h * 0.96, -w * 0.04, false, false);
-
-    // Secondary ridge shoulder for organic alpine silhouette
-    if (i % 2 === 0) {
-      addVoxelBox(mg, w * 0.42, h * 0.26, w * 0.36, baseMat, -w * 0.28, h * 0.38, w * 0.06, false, false);
-      addVoxelBox(mg, w * 0.22, h * 0.16, w * 0.2, snowMat, -w * 0.28, h * 0.58, w * 0.06, false, false);
-    }
-    g.add(mg);
-  }
-  return g;
 }
 
 function buildVillageFencesAndCobbles(
@@ -789,6 +642,8 @@ function buildInstancedFlora(
 
   const isFree = (x: number, z: number, r: number) => {
     if (Math.hypot(x, z) > WORLD_PLAY_RADIUS - 4) return false;
+    // Hand-tuned flora only inside the regions; the wide world grows its own (TerrainStreamer)
+    if (!designInsideRegion(x, z, 0.94)) return false;
     const h = getTerrainHeight(x, z);
     if (h < WATER_Y + 0.75) return false;
     if (getRoadFactor(x, z) > 0.18) return false;
@@ -1008,6 +863,7 @@ function buildInstancedFlora(
       }
     }
     if (inZone) continue;
+    if (!designInsideRegion(x, z, 0.94)) continue;
 
     const biome = getBiomeAt(x, z);
     const roll = hash2(i * 13, 29);
@@ -1316,17 +1172,13 @@ export function buildOpenWorld(mats: MaterialLibrary): WorldData {
     { x: 32.0, z: -152.0, r: 15.0 }, // Ashen Wilds Obsidian Sanctuary
   ];
 
-  // 0. Atmospheric Gradient Sky Dome & Distant Snow-Capped Mountain Rim
+  // 0. Atmospheric Gradient Sky Dome (it follows the camera; real mountains now stand in the world)
   const skyDome = buildSkyDome();
   group.add(skyDome.mesh);
-  const mountainRim = buildDistantMountains(mats);
-  group.add(mountainRim);
 
-  // 1. Textured Storybook Terrain & Shimmering Water
-  const terrainMesh = buildTerrainMesh(mats);
-  group.add(terrainMesh);
-  proxyRegistry.registerTerrain(terrainMesh);
-
+  // 1. The ground itself is streamed in chunks by TerrainStreamer; the water is one big sheet
+  // that follows the camera.
+  const terrainMesh = new THREE.Mesh();
   const { mesh: waterMesh, uniforms: waterUniforms } = buildWaterMesh(skyDome.uniforms);
   group.add(waterMesh);
 
@@ -3173,6 +3025,24 @@ export function buildOpenWorld(mats: MaterialLibrary): WorldData {
   const wind = buildWindStreaks(54);
   group.add(wind.mesh);
 
+  // 15B. Everything above was laid out on the small design map: move each region's content out
+  // to its real place in the wide world.
+  {
+    const rep: RelocateReport = { strays: [] };
+    const skip = new Set<THREE.Object3D>([skyDome.mesh, waterMesh, cloudsGroup, sunbeams.group, wind.mesh, starsMesh, firefliesMesh, proxyRegistry.group]);
+    for (const child of [...group.children]) relocateNode(child, skip, rep);
+    const seen = new Set<unknown>();
+    relocateColliders(colliders, seen, rep);
+    const lists: Record<string, unknown[]> = {
+      shrines, campfires, chests, crackedBoulders, stasisBoulders, barrels, updrafts, pickups, signs, npcs,
+      whisperSecrets, birds, foxes, deer, ducks, butterflies, pastureAnimals, chimeBells, dawnBraziers,
+      archeryTargets, oreVeins, cuttableBushes: flora.cuttableBushes,
+    };
+    for (const [k, list] of Object.entries(lists)) for (const it of list) relocateRecord(it as Record<string, unknown>, seen, rep, k);
+    relocateRecord(runicSocket as unknown as Record<string, unknown>, seen, rep, 'runicSocket');
+    if (rep.strays.length && typeof console !== 'undefined') console.info('[world] design items outside every region', JSON.stringify(rep.strays));
+  }
+
   // 16. Build Simplified Invisible Collision Proxy Geometry for Camera & Line-of-Sight Raycasting
   for (let i = 0; i < colliders.length; i++) {
     proxyRegistry.register(colliders[i]);
@@ -3230,8 +3100,6 @@ export function buildOpenWorld(mats: MaterialLibrary): WorldData {
     raycastSolids: proxyRegistry.raycastTargets,
     dispose() {
       proxyRegistry.dispose();
-      terrainMesh.geometry.dispose();
-      (terrainMesh.material as THREE.Material).dispose();
       waterMesh.geometry.dispose();
       (waterMesh.material as THREE.Material).dispose();
       skyDome.mesh.geometry.dispose();

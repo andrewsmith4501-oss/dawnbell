@@ -1,7 +1,7 @@
 // Chapter One: The Warden's Trial. Brackenford, its people, the three tokens and the Hall.
 import * as THREE from 'three';
 import { addVoxelBox, buildCottage } from '../voxelBuilder';
-import { getTerrainHeight } from '../math';
+import { designTerrainHeight as getTerrainHeight } from '../math';
 import type { SolidCollider } from '../collision';
 import { L, type SagaSystem } from './saga';
 import { LOOKS } from './people';

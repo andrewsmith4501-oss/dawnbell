@@ -1,4 +1,64 @@
-import { getTerrainHeight, getBiomeAt, getRoadFactor, WATER_Y, WORLD_PLAY_RADIUS, LANDMARKS } from '../game/math';
+import { WATER_Y, LANDMARKS, POCKET_X, WORLD_ROADS, BIOME_SEEDS, sampleWorldPoint, type WorldPoint } from '../game/math';
+
+/** Half the width of the world map, in metres */
+const MAP_HALF = 2300;
+/** Half the width of the minimap's close-up, in metres */
+const LOCAL_HALF = 260;
+const _mp: WorldPoint = { h: 0, biome: 'meadow', road: 0, forest: 0, kind: 'meadow', region: 0, dx: 0, dz: 0 };
+
+/** Paint one map pixel for a world point. metresPerPx sets how bold roads and contours are. */
+function mapPixel(wx: number, wz: number, out: Uint8ClampedArray, i: number, metresPerPx: number): void {
+  const p = sampleWorldPoint(wx, wz, _mp);
+  const h = p.h;
+  const biome = p.biome;
+  let r = 74;
+  let gr = 148;
+  let b = 62;
+  if (h < WATER_Y) {
+    const deep = Math.min(1, Math.max(0, (WATER_Y - h) / 12));
+    r = 42 - deep * 16;
+    gr = 128 - deep * 34;
+    b = 188 - deep * 30;
+  } else if (biome === 'desert') {
+    r = 224; gr = 192; b = 118;
+  } else if (biome === 'swamp') {
+    r = 66; gr = 98; b = 72;
+  } else if (biome === 'wilds') {
+    r = 76; gr = 66; b = 72;
+  } else if (biome === 'snow') {
+    r = 220; gr = 232; b = 242;
+  } else if (biome === 'canyon') {
+    r = 176; gr = 118; b = 78;
+  } else if (biome === 'shore') {
+    r = 212; gr = 192; b = 144;
+  } else if (biome === 'peak' || h > 40) {
+    r = 130; gr = 134; b = 144;
+  } else if (biome === 'highland' || h > 14) {
+    r = 98; gr = 144; b = 76;
+  } else if (biome === 'village') {
+    r = 150; gr = 140; b = 96;
+  }
+  if (p.forest > 0.45 && h > WATER_Y + 0.6 && biome !== 'desert') {
+    const k = Math.min(0.55, (p.forest - 0.45) * 1.2);
+    r = r * (1 - k) + 34 * k;
+    gr = gr * (1 - k) + 92 * k;
+    b = b * (1 - k) + 40 * k;
+  }
+  const roadVis = metresPerPx > 6 ? 0 : p.road;
+  if (roadVis > 0.25 && h >= WATER_Y + 0.15) {
+    r = r + (208 - r) * roadVis * 0.8;
+    gr = gr + (168 - gr) * roadVis * 0.8;
+    b = b + (116 - b) * roadVis * 0.8;
+  }
+  const band = metresPerPx > 6 ? 12 : 3.8;
+  if (h > WATER_Y && Math.abs((h % band) - band / 2) < Math.max(0.14, metresPerPx * 0.05)) {
+    r -= 16; gr -= 16; b -= 16;
+  }
+  out[i] = r;
+  out[i + 1] = gr;
+  out[i + 2] = b;
+  out[i + 3] = 255;
+}
 import { CHAPTERS, SIDE_QUEST_LIST, type ChapterId } from '../game/story';
 import { PUZZLE_LIST, isPuzzleSolved } from '../game/puzzles';
 import type { HudSnapshot, PadMenuEvent } from '../game/engine';
@@ -202,90 +262,64 @@ export class GameHud {
     this.refreshKeybindLabels();
   }
 
+  /** Whole-continent map, painted a few rows at a time so start-up stays quick. */
   private buildTerrainCache(): void {
-    const size = 240;
+    const size = 320;
     const c = document.createElement('canvas');
     c.width = size;
     c.height = size;
-    const g = c.getContext('2d')!;
-    const img = g.createImageData(size, size);
-
-    for (let py = 0; py < size; py++) {
-      const wz = ((py / size) * 2 - 1) * WORLD_PLAY_RADIUS;
-      for (let px = 0; px < size; px++) {
-        const wx = ((px / size) * 2 - 1) * WORLD_PLAY_RADIUS;
-        const h = getTerrainHeight(wx, wz);
-        const biome = getBiomeAt(wx, wz);
-        const road = getRoadFactor(wx, wz);
-
-        let r = 74;
-        let gr = 148;
-        let b = 62;
-
-        if (h < WATER_Y) {
-          r = 42;
-          gr = 128;
-          b = 188;
-        } else if (biome === 'desert') {
-          r = 224;
-          gr = 192;
-          b = 118;
-        } else if (biome === 'swamp') {
-          r = 66;
-          gr = 98;
-          b = 72;
-        } else if (biome === 'wilds') {
-          r = 76;
-          gr = 66;
-          b = 72;
-          if (Math.hypot(wx - 32, wz + 152) < 12) {
-            r = 165;
-            gr = 74;
-            b = 42;
-          }
-        } else if (biome === 'snow') {
-          r = 220;
-          gr = 232;
-          b = 242;
-        } else if (biome === 'canyon') {
-          r = 176;
-          gr = 118;
-          b = 78;
-        } else if (biome === 'shore') {
-          r = 212;
-          gr = 192;
-          b = 144;
-        } else if (biome === 'peak' || h > 11.5) {
-          r = 130;
-          gr = 134;
-          b = 144;
-        } else if (biome === 'highland' || h > 6.5) {
-          r = 98;
-          gr = 144;
-          b = 76;
-        }
-
-        if (road > 0.25 && h >= WATER_Y + 0.15) {
-          r = Math.round(r + (208 - r) * road * 0.8);
-          gr = Math.round(gr + (168 - gr) * road * 0.8);
-          b = Math.round(b + (116 - b) * road * 0.8);
-        }
-
-        if (h > WATER_Y && Math.abs((h % 3.8) - 1.9) < 0.14) {
-          r = Math.max(0, r - 16);
-          gr = Math.max(0, gr - 16);
-          b = Math.max(0, b - 16);
-        }
-
-        const idx = (py * size + px) * 4;
-        img.data[idx] = r;
-        img.data[idx + 1] = gr;
-        img.data[idx + 2] = b;
-        img.data[idx + 3] = 255;
-      }
-    }
-    g.putImageData(img, 0, 0);
     this.terrainMapCache = c;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#2a80bc';
+    g.fillRect(0, 0, size, size);
+    let row = 0;
+    const step = () => {
+      const t0 = performance.now();
+      while (row < size && performance.now() - t0 < 8) {
+        const img = g.createImageData(size, 1);
+        const wz = ((row + 0.5) / size * 2 - 1) * MAP_HALF;
+        for (let px = 0; px < size; px++) {
+          const wx = ((px + 0.5) / size * 2 - 1) * MAP_HALF;
+          mapPixel(wx, wz, img.data, px * 4, 14);
+        }
+        g.putImageData(img, 0, row);
+        row++;
+      }
+      if (row < size) setTimeout(step, 0);
+    };
+    setTimeout(step, 0);
+  }
+
+  /** Close-up map around the player for the minimap, repainted as the player travels. */
+  private lastOutdoor = { x: 0, z: 46 };
+  private localMap: { canvas: HTMLCanvasElement; cx: number; cz: number; ready: boolean } | null = null;
+  private localBuild: { canvas: HTMLCanvasElement; cx: number; cz: number; row: number } | null = null;
+  private updateLocalMap(px: number, pz: number): void {
+    const size = 150;
+    if (!this.localBuild && (!this.localMap || Math.hypot(px - this.localMap.cx, pz - this.localMap.cz) > LOCAL_HALF * 0.4)) {
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      this.localBuild = { canvas, cx: Math.round(px), cz: Math.round(pz), row: 0 };
+    }
+    const b = this.localBuild;
+    if (!b) return;
+    const g = b.canvas.getContext('2d')!;
+    const t0 = performance.now();
+    while (b.row < size && performance.now() - t0 < 3) {
+      const img = g.createImageData(size, 1);
+      const wz = b.cz + ((b.row + 0.5) / size * 2 - 1) * LOCAL_HALF;
+      for (let x = 0; x < size; x++) {
+        const wx = b.cx + ((x + 0.5) / size * 2 - 1) * LOCAL_HALF;
+        mapPixel(wx, wz, img.data, x * 4, (LOCAL_HALF * 2) / size);
+      }
+      g.putImageData(img, 0, b.row);
+      b.row++;
+    }
+    if (b.row >= size) {
+      this.localMap = { canvas: b.canvas, cx: b.cx, cz: b.cz, ready: true };
+      this.localBuild = null;
+    }
   }
 
   private buildDom(): void {
@@ -1542,12 +1576,60 @@ export class GameHud {
       ctx.clip();
     }
 
-    ctx.drawImage(this.terrainMapCache, 0, 0, size, size);
-
+    // The full map shows the whole continent; the minimap shows the land around Wren
+    const indoors = s.playerX > POCKET_X;
+    if (!indoors) this.lastOutdoor = { x: s.playerX, z: s.playerZ };
+    const half = zoomed ? LOCAL_HALF * 0.72 : MAP_HALF;
+    const vcx = zoomed ? this.lastOutdoor.x : 0;
+    const vcz = zoomed ? this.lastOutdoor.z : 0;
     const toMap = (wx: number, wz: number): [number, number] => [
-      ((wx / WORLD_PLAY_RADIUS) * 0.5 + 0.5) * size,
-      ((wz / WORLD_PLAY_RADIUS) * 0.5 + 0.5) * size,
+      (((wx - vcx) / half) * 0.5 + 0.5) * size,
+      (((wz - vcz) / half) * 0.5 + 0.5) * size,
     ];
+    const blit = (img: HTMLCanvasElement, cx: number, cz: number, h: number) => {
+      const [x0, y0] = toMap(cx - h, cz - h);
+      const [x1, y1] = toMap(cx + h, cz + h);
+      ctx.drawImage(img, x0, y0, x1 - x0, y1 - y0);
+    };
+    if (zoomed) {
+      ctx.fillStyle = '#2a80bc';
+      ctx.fillRect(0, 0, size, size);
+      if (!indoors) this.updateLocalMap(s.playerX, s.playerZ);
+      blit(this.terrainMapCache, 0, 0, MAP_HALF);
+      if (this.localMap) blit(this.localMap.canvas, this.localMap.cx, this.localMap.cz, LOCAL_HALF);
+    } else {
+      ctx.drawImage(this.terrainMapCache, 0, 0, size, size);
+      // Long roads between the regions
+      ctx.strokeStyle = 'rgba(232, 196, 132, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 2]);
+      for (const road of WORLD_ROADS) {
+        ctx.beginPath();
+        road.forEach(([x, z], i) => {
+          const [mx, my] = toMap(x, z);
+          if (i === 0) ctx.moveTo(mx, my);
+          else ctx.lineTo(mx, my);
+        });
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      // Names of the wide lands
+      ctx.font = 'italic 600 9px "Pixelify Sans", monospace';
+      ctx.textAlign = 'center';
+      const named = new Set<string>();
+      for (const seed of BIOME_SEEDS.slice(10)) {
+        if (named.has(seed.name)) continue;
+        // Leave room for the town labels
+        if (LANDMARKS.some((l) => l.fastTravel && Math.hypot(l.x - seed.x, l.z - seed.z) < 260)) continue;
+        named.add(seed.name);
+        const [mx, my] = toMap(seed.x, seed.z);
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgba(14, 10, 6, 0.6)';
+        ctx.strokeText(seed.name, mx, my);
+        ctx.fillStyle = 'rgba(240, 232, 210, 0.82)';
+        ctx.fillText(seed.name, mx, my);
+      }
+    }
 
     // Subtle Puzzle Diamonds on Full World Map
     if (!zoomed) {
@@ -1567,6 +1649,8 @@ export class GameHud {
     // Draw Landmarks
     for (const lm of LANDMARKS) {
       if (lm.kind === 'overlook' && lm.id === 'overlook') continue;
+      // Farms crowd the towns at world scale; ruins and camps only show close up or on the big map
+      if (lm.id.startsWith('farm_') && !zoomed) continue;
       const [mx, my] = toMap(lm.x, lm.z);
       const awakened = lm.kind === 'shrine' && s.shrinesActivated.includes(lm.id);
 
@@ -1592,10 +1676,18 @@ export class GameHud {
         ctx.stroke();
       } else if (lm.kind === 'city' || lm.kind === 'village') {
         ctx.fillStyle = lm.accent;
-        const r = zoomed ? 3.2 : 4.5;
+        const small = lm.id.startsWith('hamlet_') || lm.id.startsWith('farm_');
+        const r = zoomed ? 3.2 : small ? 3 : 4.5;
         ctx.fillRect(mx - r, my - r, r * 2, r * 2);
         ctx.strokeStyle = '#18120c';
         ctx.lineWidth = 1.3;
+        ctx.strokeRect(mx - r, my - r, r * 2, r * 2);
+      } else if (lm.id.startsWith('ruin_')) {
+        ctx.fillStyle = '#b8b8c4';
+        const r = zoomed ? 2.6 : 2.4;
+        ctx.fillRect(mx - r, my - r, r * 2, r * 2);
+        ctx.strokeStyle = '#18120c';
+        ctx.lineWidth = 1;
         ctx.strokeRect(mx - r, my - r, r * 2, r * 2);
       } else if (lm.kind === 'tower' || lm.kind === 'desert' || lm.kind === 'quarry' || lm.kind === 'wilds') {
         ctx.fillStyle = lm.accent;
@@ -1612,26 +1704,15 @@ export class GameHud {
 
       if (!zoomed) {
         const showLabel =
-          lm.fastTravel ||
-          lm.kind === 'shrine' ||
+          (lm.fastTravel && lm.id !== 'spire') ||
           lm.id === 'gloaming_fen' ||
           lm.id === 'frostpeak' ||
           lm.id === 'stone_circle';
         if (showLabel) {
           const labelOffsets: Record<string, [number, number]> = {
-            spire: [0, -10],
-            village: [22, 14],
-            shrine_wind: [-12, -10],
-            shrine_embers: [14, -9],
-            shrine_stillness: [0, -9],
-            valenrock: [-14, -10],
-            wizards_tower: [18, -10],
-            sunscorch_oasis: [-14, -10],
-            dwarven_quarry: [-10, -10],
-            ashen_wilds: [0, 14],
-            gloaming_fen: [4, -10],
-            frostpeak: [18, 12],
-            stone_circle: [4, -9],
+            spire: [0, -12],
+            village: [0, 16],
+            gullhaven: [-8, -10],
           };
           const [ox, oy] = labelOffsets[lm.id] ?? [0, -10];
           ctx.font = '700 10.5px "Pixelify Sans", monospace';
@@ -1647,7 +1728,7 @@ export class GameHud {
     }
 
     // Draw Wren's live position & facing arrow
-    const [px, py] = toMap(s.playerX, s.playerZ);
+    const [px, py] = indoors ? toMap(this.lastOutdoor.x, this.lastOutdoor.z) : toMap(s.playerX, s.playerZ);
     ctx.translate(px, py);
     ctx.rotate(-s.playerYaw + Math.PI);
     ctx.beginPath();
@@ -1666,7 +1747,7 @@ export class GameHud {
   }
 
   private renderFullMapLegend(s: HudSnapshot): void {
-    const key = `${s.shrinesActivated.join(',')}|${s.seedsFound.length}|${s.chestsOpened}|${s.puzzles.solved.length}|${s.marks}`;
+    const key = `${s.discoveredPlaces.length}|${s.shrinesActivated.join(',')}|${s.seedsFound.length}|${s.chestsOpened}|${s.puzzles.solved.length}|${s.marks}`;
     if (key === this.lastLegendKey) return;
     this.lastLegendKey = key;
 
@@ -1684,6 +1765,21 @@ export class GameHud {
           )
           .join('')}
       </ul>
+      ${
+        s.discoveredPlaces.length
+          ? `<h3>Hamlets Found (${s.discoveredPlaces.length})</h3>
+      <ul class="shrine-checklist">
+        ${s.discoveredPlaces
+          .map(
+            (pl) => `<li class="done">
+              <span>⌂ ${pl.name}</span>
+              <button class="travel-btn" data-travel="${pl.id}">Warp</button>
+            </li>`
+          )
+          .join('')}
+      </ul>`
+          : ''
+      }
       <h3>Ancient Bell Shrines (${s.shrinesActivated.length}/${s.totalShrines})</h3>
       <ul class="shrine-checklist">
         ${shrines

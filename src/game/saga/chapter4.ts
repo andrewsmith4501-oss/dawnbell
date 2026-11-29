@@ -2,7 +2,7 @@
 // Gullrock Light, the Mariner's Charm, the Gull Key and Brinemaw, the Lamp Crab.
 import * as THREE from 'three';
 import { addVoxelBox } from '../voxelBuilder';
-import { COAST, coastShoreX, getTerrainHeight } from '../math';
+import { COAST, coastShoreX, designTerrainHeight as getTerrainHeight } from '../math';
 import type { SolidCollider } from '../collision';
 import { L, type SagaSystem } from './saga';
 import { TILE, WALL_H, type RoomDef } from './rooms';

@@ -11,7 +11,14 @@ import {
   getTerrainNormal,
   getRegionName,
   inPocket,
+  POCKET_X,
 } from './math';
+import { REGIONS, toWorld, designRegion, type RegionDef } from './layout';
+import { TerrainStreamer, STREAM_TIERS } from './terrainStream';
+import { FloraStreamer, FLORA_TIERS } from './floraStream';
+import { PoiStreamer } from './poiStream';
+import { POIS } from './poiLayout';
+import { WATER_SHEET } from './world';
 import { SagaSystem, type SagaChoice, type JournalEntry } from './saga/saga';
 import { setupChapterOne } from './saga/chapter1';
 import { setupChapterTwo } from './saga/chapter2';
@@ -177,6 +184,8 @@ export interface HudSnapshot {
   dialogueChoices: Array<{ label: string; disabled: boolean }> | null;
   dialogueChoiceIndex: number;
   sagaJournal: { main: JournalEntry[]; side: JournalEntry[] };
+  /** Hamlets found out in the wide world (each one becomes a warp point) */
+  discoveredPlaces: Array<{ id: string; name: string }>;
   indoors: boolean;
 }
 
@@ -318,6 +327,19 @@ export class DawnbellEngine {
   private dialogueChoiceIndex = 0;
   private choiceNavLatch = false;
   private saga!: SagaSystem;
+  private terrain!: TerrainStreamer;
+  private flora!: FloraStreamer;
+  private pois!: PoiStreamer;
+  private streamTier: 'low' | 'medium' | 'high' | '' = '';
+  /** Saga content is written in design-map coordinates: these groups carry it to the real world. */
+  private sagaRegionGroups = new Map<string, THREE.Group>();
+  private sagaDesignColliders: SolidCollider[] = [];
+  private sagaColliderMirrors = new Map<SolidCollider, { m: SolidCollider; dx: number; dz: number }>();
+  private lastDryPos = { x: 0, z: 46 };
+  /** Hamlets the player has walked into (warp points) */
+  private discovered = new Set<string>();
+  private discoverTimer = 0;
+  private viewFar = 900;
   private lastWorldPos = { x: 0, z: 46 };
   private lastEnemyCb: EnemyUpdateCallbacks | null = null;
   private indoorBlend = 0;
@@ -485,6 +507,9 @@ export class DawnbellEngine {
           elapsedSeconds: this.elapsedSeconds,
           saga: this.saga.serialize(),
           worldPos: this.lastWorldPos,
+          // 2 = positions are in the full-size world (before: the small design map)
+          worldV: 2,
+          discovered: [...this.discovered],
         })
       );
     } catch {
@@ -516,9 +541,16 @@ export class DawnbellEngine {
           this.timeOfDay = data.timeOfDay;
         }
         this.saga.load(data.saga);
+        this.discovered = new Set(Array.isArray(data.discovered) ? data.discovered : []);
         if (data.worldPos && typeof data.worldPos.x === 'number') {
           data.px = data.worldPos.x;
           data.pz = data.worldPos.z;
+        }
+        if (data.worldV !== 2 && typeof data.px === 'number' && typeof data.pz === 'number') {
+          // Saved on the old, small map: carry the spot to where that place is now
+          const w = toWorld(data.px, data.pz);
+          data.px = w.x;
+          data.pz = w.z;
         }
         if (typeof data.px === 'number' && typeof data.pz === 'number') {
           this.px = clamp(data.px, -WORLD_PLAY_RADIUS + 8, WORLD_PLAY_RADIUS - 8);
@@ -801,6 +833,25 @@ export class DawnbellEngine {
   private buildAllSceneObjects(): void {
     this.world = buildOpenWorld(this.mats);
     this.scene.add(this.world.group);
+    const tier = this.gfx.tier;
+    this.terrain = new TerrainStreamer(this.mats, STREAM_TIERS[tier]);
+    this.scene.add(this.terrain.group);
+    this.flora = new FloraStreamer(this.mats, FLORA_TIERS[tier], this.world.colliders, this.world.grassUniforms);
+    this.scene.add(this.flora.group);
+    this.streamTier = tier;
+    for (const f of PoiStreamer.footprints()) this.flora.addExclusion(f.x, f.z, f.r);
+    this.pois = new PoiStreamer({
+      scene: this.scene,
+      mats: this.mats,
+      world: this.world,
+      chestOpened: (id) => this.inv.chestsOpened.includes(id),
+      spawnEnemy: (spec) => this.enemies.spawn(spec),
+      removeEnemies: (tag) => this.enemies.removeTagged(tag),
+      campCleared: (id) => this.enemies.isCampCleared(id),
+    });
+    // Build the land around the start so the first frame isn't bare
+    this.terrain.update(0, 30, 350);
+    this.flora.update(0, 30, 250);
     this.stasisHomePositions = this.world.stasisBoulders.map((sb) => ({
       id: sb.id,
       x: sb.x,
@@ -833,26 +884,55 @@ export class DawnbellEngine {
       else if (k === 'gate' || k === 'win') this.audio.playShrineActivate();
       else if (k === 'boss') this.audio.playTelegraph();
     };
+    // The saga (story chapters) works in design-map coordinates. These helpers carry its positions
+    // to the real world and back, so its regions can sit far apart.
+    const W = (x: number, z: number) => toWorld(x, z);
+    const realScene = this.scene;
+    let sagaGroupPlaced = false;
+    const sagaScene = {
+      add: (...objs: THREE.Object3D[]) => {
+        for (const o of objs) {
+          if (!sagaGroupPlaced) {
+            // The saga's own root group (its contents are moved out region by region each frame)
+            sagaGroupPlaced = true;
+            realScene.add(o);
+          } else this.saga.group.add(o);
+        }
+      },
+      remove: (...objs: THREE.Object3D[]) => {
+        for (const o of objs) o.parent?.remove(o);
+      },
+    } as unknown as THREE.Scene;
     this.saga = new SagaSystem({
       mats: this.mats,
-      scene: this.scene,
-      colliders: this.world.colliders,
+      scene: sagaScene,
+      colliders: this.sagaDesignColliders,
       inv: () => this.inv,
       say: (lines, after) => this.enqueueDialogue(lines, after),
       choose: (speaker, text, options) => this.presentChoice(speaker, text, options),
       toast: (text, dur) => this.showToast(text, dur ?? 3),
       sfx,
       save: () => this.saveProgress(),
-      teleport: (x, y, z, yaw) => this.teleportPlayer(x, y, z, yaw),
-      spawnEnemy: (spec) => this.enemies.spawn(spec),
+      teleport: (x, y, z, yaw) => {
+        const w = W(x, z);
+        this.teleportPlayer(w.x, y, w.z, yaw);
+      },
+      spawnEnemy: (spec) => this.enemies.spawn({ ...spec, ...W(spec.x, spec.z) }),
       removeEnemies: (tag) => this.enemies.removeTagged(tag),
-      particles: (x, y, z, c, n, sp) => this.spawnParticles(x, y, z, c, n, sp ?? 5),
+      particles: (x, y, z, c, n, sp) => {
+        const w = W(x, z);
+        this.spawnParticles(w.x, y, w.z, c, n, sp ?? 5);
+      },
       shake: (a) => (this.trauma = Math.min(1, this.trauma + a)),
-      player: () => ({ x: this.px, y: this.py, z: this.pz, yaw: this.pYaw }),
+      player: () => {
+        const d = this.playerDesignPos();
+        return { x: d.x, y: this.py, z: d.z, yaw: this.pYaw };
+      },
       movePlayer: (x, y, z) => {
-        this.px = x;
+        const w = W(x, z);
+        this.px = w.x;
         this.py = y;
-        this.pz = z;
+        this.pz = w.z;
         this.pvx = 0;
         this.pvy = 0;
         this.pvz = 0;
@@ -860,7 +940,8 @@ export class DawnbellEngine {
         this.climbing = false;
       },
       hurt: (dmg, fx, fz) => {
-        if (this.invulnTimer <= 0) this.takeDamage(dmg, fx, fz);
+        const w = W(fx, fz);
+        if (this.invulnTimer <= 0) this.takeDamage(dmg, w.x, w.z);
       },
       enemiesTagged: (tag) => this.enemies.enemies.filter((e) => (tag === '*' || e.tag === tag) && !e.dead && e.state !== 'ko'),
       killEnemy: (e) => {
@@ -887,6 +968,115 @@ export class DawnbellEngine {
     setupChapterThree(this.saga);
     setupChapterFour(this.saga);
     setupChronicle(this.saga);
+    this.syncSagaToWorld();
+  }
+
+  /** The player's position on the design map, or far away when out in the wide world. */
+  private playerDesignPos(): { x: number; z: number } {
+    if (this.px > POCKET_X) return { x: this.px, z: this.pz };
+    for (const r of REGIONS) {
+      if (Math.hypot(this.px - r.wx, this.pz - r.wz) <= r.r) return { x: this.px - r.wx + r.cx, z: this.pz - r.wz + r.cz };
+    }
+    return { x: -1e6, z: -1e6 };
+  }
+
+  private sagaGroupFor(r: RegionDef | null): THREE.Group {
+    const id = r ? r.id : 'pocket';
+    let g = this.sagaRegionGroups.get(id);
+    if (!g) {
+      g = new THREE.Group();
+      g.name = 'saga-' + id;
+      if (r) g.position.set(r.wx - r.cx, 0, r.wz - r.cz);
+      this.scene.add(g);
+      this.sagaRegionGroups.set(id, g);
+    }
+    return g;
+  }
+
+  /** Move newly added saga objects into their region, and mirror saga colliders into the world. */
+  private syncSagaToWorld(): void {
+    const sg = this.saga.group;
+    while (sg.children.length > 0) {
+      const o = sg.children[0];
+      let x = o.position.x;
+      let z = o.position.z;
+      if (Math.abs(x) < 1e-6 && Math.abs(z) < 1e-6) {
+        const box = new THREE.Box3().setFromObject(o);
+        if (!box.isEmpty()) {
+          x = (box.min.x + box.max.x) * 0.5;
+          z = (box.min.z + box.max.z) * 0.5;
+        }
+      }
+      this.sagaGroupFor(x > POCKET_X ? null : designRegion(x, z)).add(o);
+    }
+    const D = this.sagaDesignColliders;
+    for (let i = 0; i < D.length; i++) {
+      const d = D[i];
+      let e = this.sagaColliderMirrors.get(d);
+      if (!e) {
+        const r = d.x > POCKET_X ? null : designRegion(d.x, d.z);
+        e = { m: { ...d }, dx: r ? r.wx - r.cx : 0, dz: r ? r.wz - r.cz : 0 };
+        this.sagaColliderMirrors.set(d, e);
+        this.world.colliders.push(e.m);
+      }
+      const m = e.m;
+      m.x = d.x + e.dx;
+      m.z = d.z + e.dz;
+      m.minY = d.minY;
+      m.maxY = d.maxY;
+      m.halfX = d.halfX;
+      m.halfZ = d.halfZ;
+      m.rotY = d.rotY;
+      m.ramp = d.ramp;
+      m.active = d.active;
+      m.climbable = d.climbable;
+      m.stepUp = d.stepUp;
+    }
+    if (this.sagaColliderMirrors.size > D.length) {
+      const live = new Set(D);
+      for (const [d, e] of this.sagaColliderMirrors) {
+        if (live.has(d)) continue;
+        this.sagaColliderMirrors.delete(d);
+        const i = this.world.colliders.indexOf(e.m);
+        if (i >= 0) this.world.colliders.splice(i, 1);
+      }
+    }
+  }
+
+  /** Stream land and plants around the camera's focus and keep the sky, sea and fog with it. */
+  private updateStreaming(fx: number, fz: number, budgetMs: number): void {
+    const tier = this.gfx.tier;
+    if (tier !== this.streamTier) {
+      this.streamTier = tier;
+      this.terrain.setSettings(STREAM_TIERS[tier]);
+      this.flora.reset(FLORA_TIERS[tier]);
+    }
+    const indoor = inPocket(fx);
+    this.terrain.group.visible = !indoor;
+    this.flora.group.visible = !indoor;
+    if (!indoor) {
+      if (this.enemies) this.pois.update(fx, fz, 1 / 60);
+      const left = this.terrain.update(fx, fz, budgetMs);
+      this.flora.update(fx, fz, left > 4 ? budgetMs * 0.25 : budgetMs * 0.6);
+    }
+    // How far we can see: the coarse land reaches farRadius
+    this.viewFar = STREAM_TIERS[tier].farRadius;
+    const cam = this.camera.position;
+    const far = this.viewFar + 160;
+    if (Math.abs(this.camera.far - far) > 1) {
+      this.camera.far = far;
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.skyDomeMesh) {
+      this.skyDomeMesh.position.set(cam.x, 0, cam.z);
+      const sc = (far * 0.92) / 430;
+      this.skyDomeMesh.scale.setScalar(sc);
+    }
+    this.world.starsMesh.position.set(cam.x, 0, cam.z);
+    this.world.firefliesMesh.position.set(Math.round(fx / 64) * 64, 0, Math.round(fz / 64) * 64);
+    const snap = 48;
+    this.world.waterMesh.position.set(Math.round(cam.x / snap) * snap, WATER_Y, Math.round(cam.z / snap) * snap);
+    this.world.waterMesh.scale.setScalar(Math.max(1, (far * 2.1) / WATER_SHEET));
   }
 
   private skyDomeMesh: THREE.Object3D | null = null;
@@ -897,6 +1087,7 @@ export class DawnbellEngine {
         if (!this.skyDomeMesh && mat && (mat as THREE.ShaderMaterial).uniforms?.uZenith) this.skyDomeMesh = o;
       });
     }
+    this.syncSagaToWorld();
     const indoor = inPocket(this.px);
     if (this.skyDomeMesh) this.skyDomeMesh.visible = !indoor;
     this.sunOrb.visible = !indoor;
@@ -915,7 +1106,8 @@ export class DawnbellEngine {
       this.hemiLight.intensity = Math.min(this.hemiLight.intensity, 0.62);
     } else {
       // Regional moods: the Gloaming Fen is always at dusk, the coast is bright and salty
-      const fen = 1 - THREE.MathUtils.smoothstep(Math.hypot(this.px + 104, this.pz + 80), 26, 50);
+      const fenC = toWorld(-104, -80);
+      const fen = 1 - THREE.MathUtils.smoothstep(Math.hypot(this.px - fenC.x, this.pz - fenC.z), 26, 50);
       if (fen > 0.001) {
         const k = Math.min(1, Math.min(1, dt * 6.5) * fen * 1.4);
         if (this.scene.fog instanceof THREE.Fog) {
@@ -1086,6 +1278,8 @@ export class DawnbellEngine {
     }
 
     this.enemies.spawnAll();
+    this.pois.resetProgress();
+    this.discovered.clear();
     this.resetPlayerToOverlook();
     this.saga.load({});
     if (sagaSkip > 1) applySkip(this.saga.F, sagaSkip);
@@ -1280,7 +1474,7 @@ export class DawnbellEngine {
     if (this.gameState !== 'playing') return;
     const lm = LANDMARKS.find((l) => l.id === landmarkId);
     if (!lm) return;
-    const allowed = Boolean(lm.fastTravel) || lm.id === 'overlook' || this.inv.shrinesActivated.includes(lm.id);
+    const allowed = Boolean(lm.fastTravel) || lm.id === 'overlook' || this.inv.shrinesActivated.includes(lm.id) || this.discovered.has(lm.id);
     if (!allowed) {
       this.showToast('Awaken this Bell Shrine first to unlock Fast Travel!', 2.4);
       return;
@@ -1300,6 +1494,8 @@ export class DawnbellEngine {
       dwarven_quarry: [-7, 0],
       ashen_wilds: [-10, 14],
     };
+    const poi = POIS.find((p) => p.id === lm.id);
+    if (poi) safeOffsets[lm.id] = [Math.sin(poi.rot) * 9, Math.cos(poi.rot) * 9];
     const [ox, oz] = safeOffsets[lm.id] ?? [0, 4.2];
     this.px = lm.x + ox;
     this.pz = lm.z + oz;
@@ -1498,6 +1694,10 @@ export class DawnbellEngine {
     // World ambient animations (water ripples, drifting clouds, sunbeams, wind ribbons, shrine crystals, campfires, spire bell)
     this.updateWorldAmbience(realDt);
     this.applyIndoorAtmosphere(realDt);
+    {
+      const focusTitle = this.gameState === 'title';
+      this.updateStreaming(focusTitle ? this.camera.position.x : this.px, focusTitle ? this.camera.position.z : this.pz, this.gameState === 'playing' ? 5 : 12);
+    }
 
     if (this.gameState === 'title') {
       this.updateTitleCamera(realDt);
@@ -1650,7 +1850,23 @@ export class DawnbellEngine {
     this.updateStillstoneBoulders(simDt, enemyCallbacks);
     this.updatePickupsAndInteractions(realDt, inp);
     this.saga.update(realDt);
-    if (!inPocket(this.px)) this.lastWorldPos = { x: this.px, z: this.pz };
+    this.discoverTimer -= realDt;
+    if (this.discoverTimer <= 0 && !inPocket(this.px)) {
+      this.discoverTimer = 0.5;
+      for (const p of POIS) {
+        if (p.kind !== 'hamlet' || this.discovered.has(p.id)) continue;
+        if (Math.hypot(p.x - this.px, p.z - this.pz) < 22) {
+          this.discovered.add(p.id);
+          this.showToast(`Discovered ${p.name}! You can warp here from the map.`, 3.4);
+          this.audio.playShrineActivate();
+          this.saveProgress();
+        }
+      }
+    }
+    if (!inPocket(this.px)) {
+      this.lastWorldPos = { x: this.px, z: this.pz };
+      if (this.grounded && !this.swimming && getTerrainHeight(this.px, this.pz) > WATER_Y + 0.4) this.lastDryPos = { x: this.px, z: this.pz };
+    }
     this.updateParticles(realDt);
 
     // 8. Visuals, Pip Companion, Camera & Region Check
@@ -2131,9 +2347,9 @@ export class DawnbellEngine {
       if (this.stamina.exhausted) {
         // Rescue gently to nearest dry ground (-1 heart)
         this.takeDamage(2, this.px, this.pz);
-        this.px = 0;
-        this.pz = 46;
-        this.py = getTerrainHeight(0, 46);
+        this.px = this.lastDryPos.x;
+        this.pz = this.lastDryPos.z;
+        this.py = getTerrainHeight(this.px, this.pz) + 0.2;
         this.swimming = false;
       }
     } else {
@@ -3363,7 +3579,12 @@ export class DawnbellEngine {
       if (d < 3.4 && d < bestDist) {
         bestDist = d;
         this.promptLabel = `Speak with ${npc.name}`;
-        this.nearestInteractAction = () => this.runVillagerTalk(npc);
+        this.nearestInteractAction = () => {
+          if (npc.role === 'local' && npc.lines) {
+            this.audio.playPickup();
+            this.enqueueDialogue(npc.lines);
+          } else this.runVillagerTalk(npc);
+        };
       }
     }
 
@@ -3573,8 +3794,9 @@ export class DawnbellEngine {
     (this.scene.background as THREE.Color).lerp(_colB, blend);
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.lerp(_colA.setHex(fogHex), blend);
-      const targetFogNear = this.timeOfDay === 'starlight' ? 42 : 95;
-      const targetFogFar = this.timeOfDay === 'starlight' ? 185 : 320;
+      // The world is big now: let the haze sit far out so distant hills and forests show
+      const targetFogNear = this.timeOfDay === 'starlight' ? 60 : 150;
+      const targetFogFar = this.timeOfDay === 'starlight' ? Math.min(420, this.viewFar * 0.5) : this.viewFar * 0.94;
       this.scene.fog.near = damp(this.scene.fog.near, targetFogNear, 4, dt);
       this.scene.fog.far = damp(this.scene.fog.far, targetFogFar, 4, dt);
     }
@@ -3631,7 +3853,11 @@ export class DawnbellEngine {
     for (let i = 0; i < this.world.cloudsGroup.children.length; i++) {
       const cg = this.world.cloudsGroup.children[i];
       cg.position.x += dt * (0.75 + (i % 3) * 0.28);
-      if (cg.position.x > 220) cg.position.x = -220;
+      // Clouds drift with the player across the whole continent
+      if (cg.position.x - this.px > 240) cg.position.x -= 480;
+      else if (cg.position.x - this.px < -240) cg.position.x += 480;
+      if (cg.position.z - this.pz > 240) cg.position.z -= 480;
+      else if (cg.position.z - this.pz < -240) cg.position.z += 480;
     }
 
     // Pulse soft Fresnel golden sunbeams by Time of Day
@@ -3655,8 +3881,10 @@ export class DawnbellEngine {
       const w = windItems[i];
       w.x += w.speed * dt;
       w.z += w.speed * 0.28 * dt;
-      if (w.x > 160) w.x = -160;
-      if (w.z > 160) w.z = -160;
+      if (w.x - this.px > 160) w.x -= 320;
+      else if (w.x - this.px < -160) w.x += 320;
+      if (w.z - this.pz > 160) w.z -= 320;
+      else if (w.z - this.pz < -160) w.z += 320;
       const gh = Math.max(WATER_Y + 0.5, getTerrainHeight(w.x, w.z));
       const bob = Math.sin(t * 2.2 + w.phase) * 0.55;
       _dummy.position.set(w.x, gh + w.y + bob, w.z);
@@ -4152,6 +4380,24 @@ export class DawnbellEngine {
       }
     }
 
+    // Hills between Wren and the camera pull it in too (the ground is streamed, so test the heights)
+    if (!inPocket(pivotX)) {
+      const len = Math.hypot(desiredX - pivotX, desiredY - pivotY, desiredZ - pivotZ);
+      for (let k = 1; k <= 6; k++) {
+        const t = k / 6;
+        const sx = pivotX + (desiredX - pivotX) * t;
+        const sy = pivotY + (desiredY - pivotY) * t;
+        const sz = pivotZ + (desiredZ - pivotZ) * t;
+        if (getTerrainHeight(sx, sz) + 0.45 > sy) {
+          const pull = Math.max(1.6, len * (k - 1) / 6);
+          const f = pull / len;
+          desiredX = pivotX + (desiredX - pivotX) * f;
+          desiredY = pivotY + (desiredY - pivotY) * f;
+          desiredZ = pivotZ + (desiredZ - pivotZ) * f;
+          break;
+        }
+      }
+    }
     const minCamY = getTerrainHeight(desiredX, desiredZ) + 0.85;
     if (desiredY < minCamY) desiredY = minCamY;
 
@@ -4267,6 +4513,7 @@ export class DawnbellEngine {
       dialogueChoices: this.dialogueChoices ? this.dialogueChoices.map((o) => ({ label: o.label, disabled: Boolean(o.disabled) })) : null,
       dialogueChoiceIndex: this.dialogueChoiceIndex,
       sagaJournal: this.saga.journalFn(),
+      discoveredPlaces: POIS.filter((p) => this.discovered.has(p.id)).map((p) => ({ id: p.id, name: p.name })),
       indoors: inPocket(this.px),
     });
   }

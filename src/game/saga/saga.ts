@@ -6,7 +6,7 @@ import type { SolidCollider } from '../collision';
 import type { EnemyEntity, EnemyKind, EnemyVariant } from '../enemies';
 import type { DialogueLine } from '../story';
 import type { PlayerInventory } from '../mechanics';
-import { POCKET_X, getTerrainHeight, setPocketHooks } from '../math';
+import { POCKET_X, designTerrainHeight as getTerrainHeight, setPocketHooks } from '../math';
 import { buildPerson, type PersonLook } from './people';
 import { buildRoom, type BuiltRoom, type RoomDef, TILE } from './rooms';
 
