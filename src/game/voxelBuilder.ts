@@ -523,18 +523,18 @@ export function buildWrenHero(mats: MaterialLibrary): HeroRig {
   root.add(body);
 
   // Rich tactile cloth, burnished leather & gilded metal materials for Wren
-  const tun = mats.getMat('#3fb452', { roughness: 0.84, pattern: 'cloth' }).clone();
-  const tunD = mats.getMat('#287a3a', { roughness: 0.86, pattern: 'cloth' }).clone();
-  const hood = mats.getMat('#2d8e48', { roughness: 0.84, pattern: 'cloth' }).clone();
-  const cloak = mats.getMat('#236d37', { roughness: 0.88, pattern: 'cloth' }).clone();
-  const scarf = mats.getMat('#d8a846', { roughness: 0.72, pattern: 'cloth' }).clone();
+  const tun = mats.getMat('#d8c6a0', { roughness: 0.84, pattern: 'cloth' }).clone();
+  const tunD = mats.getMat('#b09a72', { roughness: 0.86, pattern: 'cloth' }).clone();
+  const hood = mats.getMat('#466584', { roughness: 0.84, pattern: 'cloth' }).clone();
+  const cloak = mats.getMat('#3a5674', { roughness: 0.88, pattern: 'cloth' }).clone();
+  const scarf = mats.getMat('#c8743a', { roughness: 0.72, pattern: 'cloth' }).clone();
   const skin = mats.getMat('#f4c79c', { roughness: 0.7 }).clone();
   const hair = mats.getMat('#cc6a28', { roughness: 0.78 }).clone();
   const hairD = mats.getMat('#7c3814', { roughness: 0.82 }).clone();
   const belt = mats.getMat('#6b411e', { roughness: 0.7, bump: 'wood' }).clone();
   const leather = mats.getMat('#8f5d32', { roughness: 0.72, bump: 'wood' }).clone();
   const boot = mats.getMat('#483222', { roughness: 0.8, bump: 'wood' }).clone();
-  const legs = mats.getMat('#dfd3b8', { roughness: 0.86, pattern: 'cloth' }).clone();
+  const legs = mats.getMat('#5e5248', { roughness: 0.86, pattern: 'cloth' }).clone();
   const gold = mats.getMat('#f4ca5c', { roughness: 0.22, metalness: 0.88 }).clone();
   const blade = mats.getMat('#e6edf8', { roughness: 0.16, metalness: 0.92 }).clone();
   const shieldBlue = mats.getMat('#2b5ea8', { roughness: 0.32, metalness: 0.38 }).clone();
