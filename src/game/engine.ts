@@ -4,7 +4,7 @@ import { createGear, loadGear, equippedWeapon, wearWeapon, addWeapon, dropWeapon
 import { GearWorld } from './gearWorld';
 import { Hearthstag, SEAT_Y } from './mount';
 import { Weather, PrecipFx, precipFor, temperatureAt, type Precip, type WeatherKind } from './weather';
-import { sampleWorldPoint as sampleWP, type WorldPoint } from './math';
+import { sampleWorldPoint as sampleWP, setGroundGrid, type WorldPoint } from './math';
 import { Satchel } from '../ui/satchel';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
@@ -22,7 +22,7 @@ import {
   POCKET_X,
 } from './math';
 import { REGIONS, toWorld, designRegion, regionToDesign, regionToWorld, regionScale, worldR, type RegionDef } from './layout';
-import { TerrainStreamer, STREAM_TIERS } from './terrainStream';
+import { TerrainStreamer, STREAM_TIERS, CHUNK } from './terrainStream';
 import { FloraStreamer, FLORA_TIERS, swapBoxFlora, floraGeometry } from './floraStream';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { PoiStreamer } from './poiStream';
@@ -264,6 +264,9 @@ const SAVE_KEY = 'dawnbell_3d_botw_save_v1';
 
 // Scratch objects outside render loop (zero-GC discipline)
 const _v3A = new THREE.Vector3();
+const _qA = new THREE.Quaternion();
+const _qB = new THREE.Quaternion();
+const _eB = new THREE.Euler();
 const _v3B = new THREE.Vector3();
 const _v3C = new THREE.Vector3();
 const _moodA = new THREE.Color();
@@ -915,6 +918,8 @@ export class DawnbellEngine {
   private buildAllSceneObjects(): void {
     setBevelledBoxes(this.gfx.tier !== 'low' && !new URLSearchParams(location.search).has('nobevel'));
     setTownPieces(this.gfx.tier !== 'low');
+    // the ground grid must be known before the world is built, so props are set on the ground as drawn
+    setGroundGrid(CHUNK / STREAM_TIERS[this.gfx.tier].nearSegs);
     this.world = buildOpenWorld(this.mats);
     this.scene.add(this.world.group);
     const tier = this.gfx.tier;
@@ -1251,6 +1256,7 @@ export class DawnbellEngine {
       if (this.enemies) this.pois.update(fx, fz, 1 / 60);
       const left = this.terrain.update(fx, fz, budgetMs);
       this.flora.update(fx, fz, left > 4 ? budgetMs * 0.25 : budgetMs * 0.6);
+      this.flora.field.setPushers(this.px, this.py - (this.riding ? SEAT_Y : 0), this.pz, this.stag && Math.hypot(this.stag.x - this.px, this.stag.z - this.pz) < 40 ? this.stag : null);
     }
     // How far we can see: the coarse land reaches farRadius
     this.viewFar = STREAM_TIERS[tier].farRadius;
@@ -3086,6 +3092,9 @@ export class DawnbellEngine {
   }
 
   private cookFire: { x: number; y: number; z: number } | null = null;
+  private footLift = 0;
+  /** Seconds before Wren can climb back on (the same E press that gets her off must not remount) */
+  private remountWait = 0;
 
   /** Put the Hearthstag in the world: where it was left if tamed, else grazing near the overlook. */
   private placeStag(): void {
@@ -3144,6 +3153,7 @@ export class DawnbellEngine {
   private dismountStag(thrown = false): void {
     const st = this.stag;
     this.riding = false;
+    this.remountWait = 0.6;
     if (!st) return;
     st.ridden = false;
     const side = thrown ? 2.2 : 1.3;
@@ -3229,7 +3239,7 @@ export class DawnbellEngine {
     st.drive(dt, wantSpeed, wantYaw, turn, this.stagSolid);
     this.px = st.x;
     this.pz = st.z;
-    this.py = st.y + SEAT_Y + (st.speed > 0.5 ? Math.abs(Math.sin(this.elapsedSeconds * (4 + st.speed * 0.6))) * 0.05 : 0);
+    this.py = st.y + st.lift + SEAT_Y + (st.speed > 0.5 ? Math.abs(Math.sin(this.elapsedSeconds * (4 + st.speed * 0.6))) * 0.05 : 0);
     this.pYaw = st.yaw;
     this.pvx = Math.sin(st.yaw) * st.speed;
     this.pvz = Math.cos(st.yaw) * st.speed;
@@ -4350,7 +4360,8 @@ export class DawnbellEngine {
     }
 
     // 7a. The Hearthstag
-    if (this.stag && this.stag.ready && !this.riding) {
+    if (this.remountWait > 0) this.remountWait = Math.max(0, this.remountWait - realDt);
+    if (this.stag && this.stag.ready && !this.riding && this.remountWait <= 0) {
       const st = this.stag;
       const d = Math.hypot(st.x - this.px, st.z - this.pz);
       if (d < 2.7 && Math.abs(st.y - this.py) < 2 && d < bestDist) {
@@ -4394,6 +4405,12 @@ export class DawnbellEngine {
         this.promptLabel = 'Examine Sparkling Pinwheel';
         this.nearestInteractAction = () => this.discoverWhisperSecret(ws);
       }
+    }
+
+    // In the saddle the only thing to do is get off (and on phones the prompt is the button)
+    if (this.riding) {
+      this.promptLabel = this.taming > 0 ? '' : 'Get off Bramble';
+      this.nearestInteractAction = null;
     }
 
     if (inp.interactPressed && this.nearestInteractAction) {
@@ -4897,7 +4914,20 @@ export class DawnbellEngine {
     this.scaleX = damp(this.scaleX, 1, 14, dt);
     this.scaleY = damp(this.scaleY, 1, 14, dt);
 
-    H.root.position.set(this.px, this.py, this.pz);
+    // On a slope the uphill foot would sink into the ground: lift Wren by whatever the highest
+    // patch of ground under her feet stands above her root (a cheap stand-in for foot IK)
+    let lift = 0;
+    if (this.grounded && !this.climbing && !this.swimming && !this.riding && Math.abs(this.py - getTerrainHeight(this.px, this.pz)) < 0.06) {
+      const fx = Math.sin(this.pYaw);
+      const fz = Math.cos(this.pYaw);
+      for (const [f, s] of [[0.24, 0.12], [0.24, -0.12], [-0.2, 0.12], [-0.2, -0.12]]) {
+        const h = getTerrainHeight(this.px + fx * f + fz * s, this.pz + fz * f - fx * s) - this.py;
+        if (h > lift) lift = h;
+      }
+      lift = Math.min(0.3, lift);
+    }
+    this.footLift = damp(this.footLift, lift, 18, dt);
+    H.root.position.set(this.px, this.py + this.footLift, this.pz);
     H.root.rotation.y = this.pYaw;
     H.body.scale.set(this.scaleX, this.scaleY, this.scaleX);
 
@@ -5053,6 +5083,10 @@ export class DawnbellEngine {
       H.elL.rotation.x = 0;
       H.elR.rotation.x = -0.6 - this.aimCharge * 0.5;
       H.body.rotation.set(0, -0.35, 0);
+      // hold the bow upright with the arrow pointing where Wren aims: undo the arm's own turn
+      // (the bow hangs off the forearm, which points forward while aiming)
+      _qA.copy(H.armL.quaternion).multiply(H.elL.quaternion).invert();
+      H.bowGroup.quaternion.copy(_qA).multiply(_qB.setFromEuler(_eB.set(0, 0.35, 0)));
       H.legL.rotation.x = 0;
       H.legR.rotation.x = 0;
     } else {
