@@ -8,6 +8,7 @@ import { WATER_Y, fbm2, getTerrainHeight, hash2, sampleWorldPoint, smoothstep, t
 import type { MaterialLibrary } from './voxelBuilder';
 import type { SolidCollider } from './collision';
 import { CHUNK } from './terrainStream';
+import { GRASS_FIELD_TIERS, GrassField, type GrassFieldSettings } from './grassField';
 
 export interface FloraSettings {
   detailRadius: number;
@@ -19,12 +20,14 @@ export interface FloraSettings {
   density: number;
   /** Use the denser Blender meshes for crowns, bushes and rocks */
   hiPoly?: boolean;
+  /** Thick wind-swept grass right around the player */
+  field: GrassFieldSettings;
 }
 
 export const FLORA_TIERS: Record<'low' | 'medium' | 'high', FloraSettings> = {
-  low: { detailRadius: 110, liteRadius: 420, grassRadius: 46, maxDetailTrees: 1500, maxLiteTrees: 6000, density: 0.75 },
-  medium: { detailRadius: 150, liteRadius: 620, grassRadius: 60, maxDetailTrees: 2600, maxLiteTrees: 11000, density: 0.9 },
-  high: { detailRadius: 200, liteRadius: 880, grassRadius: 78, maxDetailTrees: 4200, maxLiteTrees: 20000, density: 1, hiPoly: true },
+  low: { detailRadius: 110, liteRadius: 420, grassRadius: 46, maxDetailTrees: 1500, maxLiteTrees: 6000, density: 0.75, field: GRASS_FIELD_TIERS.low },
+  medium: { detailRadius: 150, liteRadius: 620, grassRadius: 60, maxDetailTrees: 2600, maxLiteTrees: 11000, density: 0.9, field: GRASS_FIELD_TIERS.medium },
+  high: { detailRadius: 200, liteRadius: 880, grassRadius: 78, maxDetailTrees: 4200, maxLiteTrees: 20000, density: 1, hiPoly: true, field: GRASS_FIELD_TIERS.high },
 };
 
 type TreeKind = 'oak' | 'blossom' | 'birch' | 'willow' | 'snowpine' | 'pine' | 'palm' | 'ashen';
@@ -162,11 +165,14 @@ export class FloraStreamer {
   private lastPx = NaN;
   private lastPz = NaN;
   private dirty = true;
+  readonly field: GrassField;
 
   constructor(mats: MaterialLibrary, settings: FloraSettings, colliders: SolidCollider[], grassUniforms: { uTime: { value: number } }) {
     this.settings = settings;
     this.colliders = colliders;
     this.group.name = 'flora-stream';
+    this.field = new GrassField(settings.field, grassUniforms.uTime, (x, z, pad) => this.excluded(x, z, pad));
+    this.group.add(this.field.mesh);
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: mats.texWood, roughness: 0.88, bumpMap: mats.bumpWood, bumpScale: 0.045 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: mats.texCloth, roughness: 0.82 });
     const plainMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
@@ -282,6 +288,7 @@ export class FloraStreamer {
   /** Keep flora out of a circle (buildings, camps, plazas). */
   addExclusion(x: number, z: number, r: number): void {
     this.exclusions.push({ x, z, r });
+    this.field.reset();
     // Regrow chunks that overlap it
     for (const [key, ch] of this.chunks) {
       const cx = (ch.cx + 0.5) * CHUNK;
@@ -491,6 +498,7 @@ export class FloraStreamer {
 
   /** Grow and show flora around the player, spending at most budgetMs growing new chunks. */
   update(px: number, pz: number, budgetMs: number): void {
+    this.field.update(px, pz, Math.max(0.5, budgetMs * 0.35));
     const moved = Number.isNaN(this.lastPx) || Math.hypot(px - this.lastPx, pz - this.lastPz) > 10;
     if (!moved && !this.dirty) return;
     const s = this.settings;
@@ -586,6 +594,7 @@ export class FloraStreamer {
   reset(settings?: FloraSettings): void {
     for (const ch of this.chunks.values()) this.dropColliders(ch);
     this.chunks.clear();
+    this.field.reset(settings?.field);
     this.shownSig = '';
     this.dirty = true;
     if (settings) {

@@ -282,16 +282,28 @@ def build_body(M):
     # Hair: cap under the hood, copper fringe across the brow, side locks along the cheeks
     add(ellipsoid('haircap', (0, 1.705, -0.004), (0.121, 0.118, 0.13), M['hair'], segs=24, rings=14,
                   deform=lambda a, b, c: (a, b, c) if b > -0.01 or c < 0 else (a * 0.98, b, c - 0.01)), w_head)
-    N = 23
+    N = 61
     def arc(y, R, scallop=0.0, lift=0.0):
         pts = []
         for i in range(N):
             a = -1.05 + 2.1 * i / (N - 1)
-            sc = scallop * (0.5 + 0.5 * math.cos(i * math.pi * 2 / 4.4 + 0.6)) + 0.012 * math.sin(i * 1.9) * (scallop > 0)
+            # Soft swept locks: a smooth wave, deeper on one side so it reads as a side parting
+            u = (a + 1.05) / 2.1
+            wave = 0.5 + 0.5 * math.cos(u * math.pi * 2 * 2.6 + 0.6)
+            sc = scallop * (wave ** 1.6) * (0.75 + 0.5 * u)
             yy = y - sc + lift * (abs(a) / 1.05) ** 2
-            pts.append((math.sin(a) * R, yy, math.cos(a) * R * 0.97 + 0.004))
+            px, pz = math.sin(a) * R, math.cos(a) * R * 0.97 + 0.004
+            # Where the hood covers it, tuck the hair under the hood so it can't poke through
+            if (px / 0.118) ** 2 + ((yy - 1.66) / 0.13) ** 2 > 0.85:
+                q = (px / 0.141) ** 2 + ((pz + 0.02) / 0.151) ** 2
+                rem = 0.9 - ((yy - 1.69) / 0.154) ** 2
+                if q > rem > 0:
+                    k = math.sqrt(rem / q)
+                    px, pz = px * k, (pz + 0.02) * k - 0.02
+            pts.append((px, yy, pz))
         return pts
-    fringe = loft('fringe', [arc(1.79, 0.112), arc(1.768, 0.126), arc(1.742, 0.132, 0.03, -0.02)], M['hair'], closed=False)
+    fringe = loft('fringe', [arc(1.79, 0.112), arc(1.78, 0.12), arc(1.768, 0.126), arc(1.755, 0.13, 0.015, -0.01),
+                             arc(1.742, 0.132, 0.03, -0.02)], M['hair'], closed=False)
     kit.solidify(fringe, 0.01)
     add(fringe, w_head)
     for s in (-1, 1):
@@ -303,17 +315,18 @@ def build_body(M):
     import bmesh
     hood = ellipsoid('hood', (0, 1.69, -0.02), (0.155, 0.168, 0.165), M['hood'], segs=56, rings=40,
                      deform=lambda a, b, c: (a * (1 + 0.12 * smoothstep(0.0, -0.17, b)), b, c - 0.03 * smoothstep(0.0, -0.17, b)))
-    bm = bmesh.new()
-    bm.from_mesh(hood.data)
-
-    def opening(c):
-        x, y, z = c
-        return (z > -0.01 and (x / 0.118) ** 2 + ((y - 1.66) / 0.13) ** 2 < 1) or y < 1.535
-
-    kill = [f for f in bm.faces if opening(G(f.calc_center_median()))]
-    bmesh.ops.delete(bm, geom=kill, context='FACES')
-    bm.to_mesh(hood.data)
-    bm.free()
+    # Cut the face opening with a boolean so the edge is a clean smooth curve
+    import bpy
+    ring = lambda z: [(math.sin(t) * 0.118, 1.66 + math.cos(t) * 0.13, z) for t in (i / 72 * math.tau for i in range(72))]
+    cutter = loft('cut', [ring(-0.01), ring(0.4)], None, cap_start=True, cap_end=True)
+    floor = rbox('cutb', (0, 1.535 - 0.3, 0), (1.0, 0.6, 1.0), None, bevel=0.0)
+    for c in (cutter, floor):
+        md = hood.modifiers.new('cut', 'BOOLEAN')
+        md.operation = 'DIFFERENCE'
+        md.solver = 'EXACT'
+        md.object = c
+        kit.apply_mods(hood)
+        bpy.data.objects.remove(c, do_unlink=True)
     kit.solidify(hood, 0.014)
     add(hood, w_hood)
     rim = []
