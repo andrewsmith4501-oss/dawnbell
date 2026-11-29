@@ -67,6 +67,7 @@ import {
   MaterialLibrary,
   createMaterialLibrary,
   buildWrenHero,
+  setBevelledBoxes,
   buildPipCompanion,
   buildBombMesh,
   buildFrostrisePillar,
@@ -688,9 +689,9 @@ export class DawnbellEngine {
     this.scene.add(this.sunLight.target);
     this.gfx = new GraphicsPipeline(this.renderer, this.scene, this.camera, this.sunLight, this.isSoftwareGl);
 
-    // Voxel sun orb high in the sky
+    // Sun disc high in the sky
     this.sunOrb = new THREE.Mesh(
-      new THREE.BoxGeometry(8, 8, 8),
+      new THREE.SphereGeometry(4.6, 24, 12),
       new THREE.MeshBasicMaterial({ color: 0xfff3b8 })
     );
     this.scene.add(this.sunOrb);
@@ -699,7 +700,8 @@ export class DawnbellEngine {
   }
 
   private initParticles(): void {
-    const geo = new THREE.BoxGeometry(1, 1, 1);
+    // Soft round motes rather than cubes
+    const geo = new THREE.IcosahedronGeometry(0.62, 1);
     const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.particleMesh = new THREE.InstancedMesh(geo, mat, this.particleCap);
     this.particleMesh.frustumCulled = false;
@@ -843,6 +845,7 @@ export class DawnbellEngine {
   }
 
   private buildAllSceneObjects(): void {
+    setBevelledBoxes(this.gfx.tier !== 'low' && !new URLSearchParams(location.search).has('nobevel'));
     this.world = buildOpenWorld(this.mats);
     this.scene.add(this.world.group);
     const tier = this.gfx.tier;

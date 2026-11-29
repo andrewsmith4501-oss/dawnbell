@@ -57,8 +57,8 @@ def trunk(name, w, h, flare=True, bend=0.12):
 
 def roots(name, w, h):
     objs = []
-    for k in range(5):
-        a = k / 5 * 2 * math.pi + 0.3
+    for k in range(3):
+        a = k / 3 * 2 * math.pi + 0.3
         d = (math.sin(a), math.cos(a))
         objs.append(tube('root', [(d[0] * 0.12 * w, h * 0.45, d[1] * 0.12 * w), (d[0] * 0.3 * w, 0.0, d[1] * 0.3 * w),
                                   (d[0] * 0.5 * w, -h * 0.45, d[1] * 0.5 * w)], [0.2 * w, 0.13 * w, 0.03 * w], white(), segs=4))
@@ -103,11 +103,11 @@ def flower_stem(name, h):
 
 
 def flower_head(name, w, h):
-    objs = [kit.ellipsoid('c', (0, h * 0.15, 0), (w * 0.16, h * 0.3, w * 0.16), white(), segs=6, rings=4)]
+    objs = [kit.ellipsoid('c', (0, h * 0.15, 0), (w * 0.16, h * 0.3, w * 0.16), white(), segs=5, rings=3)]
     for k in range(5):
         a = k / 5 * math.tau
         objs.append(kit.ellipsoid('p', (math.sin(a) * w * 0.28, 0, math.cos(a) * w * 0.28), (w * 0.17, h * 0.12, w * 0.1), white(),
-                                  segs=5, rings=3, rot=Matrix.Rotation(a, 3, 'Y')))
+                                  segs=4, rings=2, rot=Matrix.Rotation(a, 3, 'Y')))
     return kit.join_objs(objs, name)
 
 

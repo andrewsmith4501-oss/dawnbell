@@ -23,7 +23,7 @@ cam.lookAt(tx, ty, 0);
 if (!q.get('rig')) new GLTFLoader().load(`/models/${q.get('m') || 'wren'}.glb`, (g) => {
   let x = 0.9;
   g.scene.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.castShadow = m.receiveShadow = true; m.frustumCulled = false; } });
-  if (q.get('m') === 'enemies') { let ex = 0; for (const c of [...g.scene.children]) { c.position.x = ex; ex += c.name.includes('sentinel') ? 3.6 : 2.1; } }
+  if (q.get('m') === 'enemies' || q.get('m') === 'npcs') { let ex = 0; for (const c of [...g.scene.children]) { c.position.x = ex; ex += c.name.includes('sentinel') ? 3.6 : q.get('m') === 'npcs' ? 0.9 : 2.1; } }
   else for (const c of [...g.scene.children]) {
     if (c.name !== 'WrenRig' && !c.name.endsWith('Rig') && q.get('props') !== '0' && !(c as THREE.Mesh).isSkinnedMesh) { c.position.x += x; x += 0.5; }
   }

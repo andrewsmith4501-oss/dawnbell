@@ -7,14 +7,50 @@ import type { HeroRig } from './voxelBuilder';
 
 const loader = new GLTFLoader();
 const cache = new Map<string, Promise<GLTF>>();
+const loaded = new Map<string, GLTF>();
+// Test-build hosts that only serve common web types can ship the .glb files renamed (VITE_MODEL_EXT=.wasm)
+const MODEL_EXT: string = (import.meta.env.VITE_MODEL_EXT as string | undefined) || '.glb';
+
+export const MODEL_NAMES = ['wren', 'enemies', 'flora', 'npcs', 'people'] as const;
 
 export function loadModel(name: string): Promise<GLTF> {
   let p = cache.get(name);
   if (!p) {
-    p = loader.loadAsync(`${import.meta.env.BASE_URL}models/${name}.glb`);
+    p = loader.loadAsync(`${import.meta.env.BASE_URL}models/${name}${MODEL_EXT}`).then((g) => {
+      loaded.set(name, g);
+      return g;
+    });
     cache.set(name, p);
   }
   return p;
+}
+
+/** A model that has already finished loading (null while still loading or if it failed). */
+export function loadedModel(name: string): GLTF | null {
+  return loaded.get(name) ?? null;
+}
+
+/** Start every download and wait (up to timeoutMs) so the world is built with the new models. */
+export function preloadModels(timeoutMs = 8000): Promise<void> {
+  const all = Promise.allSettled(MODEL_NAMES.map((n) => loadModel(n))).then(() => undefined);
+  return Promise.race([all, new Promise<void>((r) => setTimeout(r, timeoutMs))]);
+}
+
+/** A townsperson model for a trade, or null to fall back to the block version. */
+export function npcModel(role: string): THREE.Group | null {
+  const g = loadedModel('npcs');
+  const src = g?.scene.getObjectByName(`N_${role}`);
+  if (!src) return null;
+  const c = src.clone(true) as THREE.Group;
+  c.position.set(0, 0, 0);
+  c.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh) {
+      m.castShadow = true;
+      m.receiveShadow = true;
+    }
+  });
+  return c;
 }
 
 /** Record each group's rest transform (call once right after building a rig). */
@@ -221,4 +257,44 @@ export function applyEnemyModel(gltf: GLTF, vis: EnemyVisualLike, key: string): 
 export function enemyModelKey(kind: string, variant?: string): string {
   if (variant) return variant;
   return kind;
+}
+
+/* ---------------- Story cast: assembled from the Blender body-part kit ---------------- */
+const slotMats = new Map<string, THREE.MeshStandardMaterial>();
+function slotMat(tpl: THREE.MeshStandardMaterial, color: string | undefined): THREE.MeshStandardMaterial {
+  if (!color) return tpl;
+  const key = tpl.name + color;
+  let m = slotMats.get(key);
+  if (!m) {
+    m = tpl.clone();
+    m.color.set(color);
+    slotMats.set(key, m);
+  }
+  return m;
+}
+
+/**
+ * Build a person from named parts, tinting slot materials: colors maps slot name
+ * (skin, hair, tunic, ...) to a CSS colour. Returns null until the kit has loaded.
+ */
+export function assemblePerson(parts: string[], colors: Record<string, string | undefined>): THREE.Group | null {
+  const g = loadedModel('people');
+  if (!g) return null;
+  const out = new THREE.Group();
+  for (const p of parts) {
+    const src = g.scene.getObjectByName(`P_${p}`);
+    if (!src) continue;
+    const c = src.clone(true);
+    c.position.set(0, 0, 0);
+    c.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      const mm = m.material as THREE.MeshStandardMaterial;
+      if (mm.name.startsWith('slot_')) m.material = slotMat(mm, colors[mm.name.slice(5)]);
+    });
+    out.add(c);
+  }
+  return out;
 }

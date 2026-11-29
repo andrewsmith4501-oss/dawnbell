@@ -189,7 +189,7 @@ export class FloraStreamer {
     const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
     const defs: Array<[THREE.BufferGeometry, THREE.Material, boolean]> = [
       [box(0.76, 3.35, 0.76), trunkMat, true],
-      [box(1.42, 0.65, 1.42), trunkMat, true],
+      [box(1.42, 0.65, 1.42), trunkMat, false],
       [box(0.38, 1.55, 0.38), trunkMat, true],
       [box(0.38, 1.55, 0.38), trunkMat, true],
       [box(2.7, 1.45, 2.7), leafMat, true],

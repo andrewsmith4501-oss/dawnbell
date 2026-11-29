@@ -4,7 +4,7 @@
 // coarse 256 m tiles. Each piece has a skirt hanging below its edges so different levels of
 // detail never show gaps. Pieces are built a few per frame inside a small time budget.
 import * as THREE from 'three';
-import { WATER_Y, clamp, hash2, sampleWorldPoint, type WorldPoint, type BiomeId } from './math';
+import { WATER_Y, clamp, fbm2, valueNoise2, sampleWorldPoint, type WorldPoint, type BiomeId } from './math';
 import type { MaterialLibrary } from './voxelBuilder';
 
 export const TILE = 256;
@@ -54,46 +54,51 @@ const cPlains = new THREE.Color('#79ac48');
 const _col = new THREE.Color();
 const _wp: WorldPoint = { h: 0, biome: 'meadow', road: 0, forest: 0, kind: 'meadow', region: 0, dx: 0, dz: 0 };
 
+const _chA = new THREE.Color();
+
 /** Colour of the ground at one vertex (same palette as the original hand-built valley). */
 function groundColor(x: number, z: number, p: WorldPoint, slope: number, out: THREE.Color): THREE.Color {
   const h = p.h;
   const biome: BiomeId = p.biome;
-  const checker = ((Math.floor(x * 0.5) + Math.floor(z * 0.5)) & 1) === 0;
-  const jitter = (hash2(Math.floor(x * 0.5), Math.floor(z * 0.5)) - 0.5) * 0.075;
+  // Soft, organic patches instead of the old 2 m checkerboard
+  const nz = fbm2(x * 0.06 + 3.1, z * 0.06 - 5.7);
+  const tm = clamp((nz - 0.35) * 3.3, 0, 1);
+  const ch = (a: THREE.Color, b: THREE.Color) => _chA.copy(a).lerp(b, tm);
+  const jitter = (valueNoise2(x * 0.31, z * 0.31) - 0.5) * 0.06;
   if (h < WATER_Y - 0.25) {
     out.copy(h < -6 ? cSeaBed : cLakeBed);
   } else if (biome === 'desert') {
-    out.copy(checker ? cDesertA : cDesertB);
+    out.copy(ch(cDesertA, cDesertB));
   } else if (biome === 'wilds') {
     let wMix = 0.85;
     if (!Number.isNaN(p.dx)) wMix = clamp(1 - (Math.hypot((p.dx - 32) * 0.85, (p.dz + 152) * 0.95) - 34) / 22, 0.28, 1);
-    out.copy(cPeakStone).lerp(checker ? cWildsA : cWildsB, wMix);
-    if (wMix > 0.45 && hash2(Math.floor(x * 0.22), Math.floor(z * 0.22)) > 0.84) out.lerp(cWildsLava, 0.45 * wMix);
+    out.copy(cPeakStone).lerp(ch(cWildsA, cWildsB), wMix);
+    if (wMix > 0.45) out.lerp(cWildsLava, 0.45 * wMix * clamp((valueNoise2(x * 0.22, z * 0.22) - 0.78) * 6, 0, 1));
   } else if (biome === 'snow') {
     out.copy(cPeakStone).lerp(cSnow, clamp((h - 11) / 9, 0.32, 1));
   } else if (biome === 'swamp') {
-    out.copy(checker ? cSwampA : cSwampB);
+    out.copy(ch(cSwampA, cSwampB));
   } else if (h < WATER_Y + 0.72) {
     out.copy(cSand);
   } else if (biome === 'peak' || h > 46) {
     out.copy(cPeakStone).lerp(cSnow, clamp((h - 48) / 22, 0, 0.9));
   } else if (biome === 'canyon') {
-    out.copy(checker ? cCanyon : cCanyonStone);
+    out.copy(ch(cCanyon, cCanyonStone));
     if (Number.isNaN(p.dx) && Math.abs((h % 6) - 3) < 0.7) out.lerp(cCanyonBand, 0.5);
   } else {
-    out.copy(checker ? cGrassA : cGrassB);
-    if (p.forest > 0.55) out.lerp(checker ? cForestA : cForestB, clamp((p.forest - 0.55) * 2.2, 0, 0.8));
+    out.copy(ch(cGrassA, cGrassB));
+    if (p.forest > 0.55) out.lerp(ch(cForestA, cForestB), clamp((p.forest - 0.55) * 2.2, 0, 0.8));
     else if (p.kind === 'plains' && p.region < 0.5) out.lerp(cPlains, 0.35);
     if (biome === 'highland') out.lerp(cHighland, 0.3);
-    if (hash2(Math.floor(x * 0.35), Math.floor(z * 0.35)) > 0.7) out.lerp(cClover, 0.52);
+    out.lerp(cClover, 0.52 * clamp((valueNoise2(x * 0.17 + 9, z * 0.17) - 0.62) * 4, 0, 1));
   }
   if (slope > 0.22 && h > WATER_Y + 0.3) {
     const cliffMix = clamp((slope - 0.22) * 3.2, 0, 1);
     const rockTarget =
-      biome === 'canyon' ? cCanyonStone : biome === 'desert' ? cDesertB : biome === 'wilds' ? cWildsA : biome === 'snow' && h > 30 ? cSnow : checker ? cCliff : cCliffMoss;
+      biome === 'canyon' ? cCanyonStone : biome === 'desert' ? cDesertB : biome === 'wilds' ? cWildsA : biome === 'snow' && h > 30 ? cSnow : ch(cCliff, cCliffMoss);
     out.lerp(rockTarget, cliffMix);
   }
-  if (p.road > 0.05 && h > WATER_Y + 0.35) out.lerp(checker ? cRoad : cRoadD, p.road * 0.88);
+  if (p.road > 0.05 && h > WATER_Y + 0.35) out.lerp(ch(cRoad, cRoadD), p.road * 0.88);
   out.offsetHSL(0, 0, jitter);
   return out;
 }
@@ -227,14 +232,13 @@ export class TerrainStreamer {
   constructor(mats: MaterialLibrary, settings: StreamSettings) {
     this.settings = settings;
     this.group.name = 'terrain-stream';
+    // No pixel pattern texture: colour detail comes from soft procedural noise in the shader
+    void mats;
     this.material = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      map: mats.texGround,
       vertexColors: true,
       roughness: 0.9,
       metalness: 0.02,
-      bumpMap: mats.bumpStone,
-      bumpScale: 0.03,
     });
     // Smooth, detailed ground: multi-scale world-space texture variation so the land never
     // looks like flat paint up close, plus slope-aware darkening in creases.
@@ -246,16 +250,28 @@ export class TerrainStreamer {
           '#include <begin_vertex>\nvGWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvGNormal = normal;'
         );
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vGWorld;\nvarying vec3 vGNormal;')
         .replace(
-          '#include <map_fragment>',
-          `#include <map_fragment>
+          '#include <common>',
+          `#include <common>
+           varying vec3 vGWorld;
+           varying vec3 vGNormal;
+           float gHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+           float gNoise(vec2 p) {
+             vec2 i = floor(p);
+             vec2 f = fract(p);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(mix(gHash(i), gHash(i + vec2(1.0, 0.0)), f.x), mix(gHash(i + vec2(0.0, 1.0)), gHash(i + vec2(1.0, 1.0)), f.x), f.y);
+           }`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
            {
              vec2 wp = vGWorld.xz;
-             float a = texture2D(map, wp * 0.21).g;
-             float b = texture2D(map, wp * 0.047 + 0.31).g;
-             float c = texture2D(map, wp * 0.0091 + 0.73).g;
-             float detail = (a - 0.5) * 0.32 + (b - 0.5) * 0.42 + (c - 0.5) * 0.5;
+             float a = gNoise(wp * 0.9);
+             float b = gNoise(wp * 0.13 + 17.0);
+             float c = gNoise(wp * 0.023 + 41.0);
+             float detail = (a - 0.5) * 0.2 + (b - 0.5) * 0.3 + (c - 0.5) * 0.34;
              diffuseColor.rgb *= (1.0 + detail) * 0.86;
              // warmer, drier tint on slopes; lusher in hollows
              float up = clamp(vGNormal.y, 0.0, 1.0);

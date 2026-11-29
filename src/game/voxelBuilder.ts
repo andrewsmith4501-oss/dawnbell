@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { npcModel } from './models';
 
 export interface MaterialLibrary {
   bumpStone: THREE.CanvasTexture;
@@ -360,7 +361,13 @@ const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
  * corner strips carry blended normals, so 44 triangles read as smoothly rounded under light.
  */
 const bevelCache = new Map<string, THREE.BufferGeometry>();
+let bevelOn = true;
+/** Fast graphics keeps plain boxes (fewer triangles on older phones). */
+export function setBevelledBoxes(on: boolean): void {
+  bevelOn = on;
+}
 export function bevelBoxGeometry(w: number, h: number, d: number): THREE.BufferGeometry {
+  if (!bevelOn) return UNIT_BOX;
   const r = Math.min(0.045, Math.min(w, h, d) * 0.16);
   if (r < 0.006) return UNIT_BOX;
   const q = (v: number) => Math.round(v * 50);
@@ -1423,6 +1430,12 @@ export function buildTreasureChest(mats: MaterialLibrary): {
 }
 
 export function buildNpcOdo(mats: MaterialLibrary): THREE.Group {
+  const model = npcModel('elder');
+  if (model) {
+    const wrap = new THREE.Group();
+    wrap.add(model);
+    return wrap;
+  }
   const g = new THREE.Group();
   const tun = mats.getMat('#7e5232', { roughness: 0.84, pattern: 'cloth' });
   const mantle = mats.getMat('#3f6e4c', { roughness: 0.84, pattern: 'cloth' });
@@ -1483,6 +1496,12 @@ export function buildNpcVillager(
   mats: MaterialLibrary,
   role: 'herbalist' | 'blacksmith' | 'merchant' | 'wizard' | 'prospector'
 ): THREE.Group {
+  const model = npcModel(role);
+  if (model) {
+    const wrap = new THREE.Group();
+    wrap.add(model);
+    return wrap;
+  }
   const g = new THREE.Group();
   const isSmith = role === 'blacksmith';
   const isWizard = role === 'wizard';

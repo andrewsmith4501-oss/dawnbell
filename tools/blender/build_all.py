@@ -19,6 +19,16 @@ try:
 except ImportError:
     pass
 try:
+    import people  # noqa: E402
+    BUILDS.update(people.BUILDS)
+except ImportError:
+    pass
+try:
+    import npcs  # noqa: E402
+    BUILDS.update(npcs.BUILDS)
+except ImportError:
+    pass
+try:
     import nature  # noqa: E402
     BUILDS.update(nature.BUILDS)
 except ImportError:
