@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { loadModel, loadedModel, markRest, applyWrenModel, setTownPieces } from './models';
 import { createGear, loadGear, equippedWeapon, wearWeapon, addWeapon, dropWeapon as dropGearWeapon, cook, eat, tickBuffs, weaponDrop, WEAPONS, INGREDIENTS, DISH_BY_ID, DISHES, type GearState, type DishId, type WeaponId, type IngredientId } from './gear';
 import { GearWorld } from './gearWorld';
+import { Weather, PrecipFx, precipFor, temperatureAt, type Precip, type WeatherKind } from './weather';
+import { sampleWorldPoint as sampleWP, type WorldPoint } from './math';
 import { Satchel } from '../ui/satchel';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
@@ -346,6 +348,23 @@ export class DawnbellEngine {
   private gearWorld!: GearWorld;
   private satchel!: Satchel;
   private satchelOpen = false;
+  private weather = new Weather();
+  private precipFx = new PrecipFx();
+  private precip: Precip = 'none';
+  private tempLevel = 0;
+  private tempTimer = 0;
+  private tempHurtTimer = 0;
+  private tempWarned = 0;
+  private biomeTimer = 0;
+  private hereBiome = 'meadow';
+  private hereH = 0;
+  private hereRegion = 0;
+  private lightningTimer = 9;
+  private lightningBolt: THREE.LineSegments | null = null;
+  private boltLife = 0;
+  private strikeAt: { x: number; z: number; t: number; onPlayer: boolean } | null = null;
+  private slipTimer = 0;
+  private slipWarned = false;
   private packFullToast = 0;
   private pois!: PoiStreamer;
   private streamTier: 'low' | 'medium' | 'high' | '' = '';
@@ -893,6 +912,16 @@ export class DawnbellEngine {
     this.flora = new FloraStreamer(this.mats, FLORA_TIERS[tier], this.world.colliders, this.world.grassUniforms);
     this.gearWorld = new GearWorld((x, z) => this.flora.underBuilding(x, z, 1));
     this.scene.add(this.gearWorld.group);
+    this.scene.add(this.precipFx.mesh);
+    {
+      const wq = new URLSearchParams(location.search).get('weather');
+      if (wq === 'clear' || wq === 'cloudy' || wq === 'rain' || wq === 'storm') {
+        this.weather.force(wq as WeatherKind);
+        this.weather.overcast = wq === 'clear' ? 0 : wq === 'cloudy' ? 0.45 : wq === 'rain' ? 0.75 : 1;
+        this.weather.wet = wq === 'rain' || wq === 'storm' ? 0.9 : 0;
+        this.weather.storm = wq === 'storm' ? 1 : 0;
+      }
+    }
     this.flora.onModels = (g) => {
       swapBoxFlora(this.world.group, g, tier === 'high');
       this.puffClouds(g);
@@ -1884,6 +1913,7 @@ export class DawnbellEngine {
     }
 
     this.elapsedSeconds += realDt;
+    this.updateWeather(realDt);
     if (this.regionBannerTimer > 0) this.regionBannerTimer = Math.max(0, this.regionBannerTimer - realDt);
     if (this.toastTimer > 0) {
       this.toastTimer = Math.max(0, this.toastTimer - realDt);
@@ -2239,6 +2269,21 @@ export class DawnbellEngine {
       this.px += wallRightX * climbHoriz * pDt;
       this.pz += wallRightZ * climbHoriz * pDt;
       this.pYaw = dampAngle(this.pYaw, Math.atan2(-this.climbNormalX, -this.climbNormalZ), 14, realDt);
+      // Wet rock is slippery: climbing in the rain keeps sliding you back down
+      if (this.weather.wet > 0.45 && this.precip === 'rain' && climbVert > 0.5) {
+        this.slipTimer += realDt;
+        if (this.slipTimer > 1.25) {
+          this.slipTimer = 0;
+          this.py -= 1.1;
+          this.stamina = { ...this.stamina, current: Math.max(0, this.stamina.current - 6) };
+          this.spawnParticles(this.px, this.py + 1.2, this.pz, 0xa8c4e0, 8, 3, 6, 0.1);
+          this.audio.playClimbGrab();
+          if (!this.slipWarned) {
+            this.slipWarned = true;
+            this.showToast('The rock is slick with rain! You keep slipping. Wait for it to dry, or find another way.', 3.6);
+          }
+        }
+      } else this.slipTimer = Math.max(0, this.slipTimer - realDt);
 
       if (climbInput > 0.15) {
         this.stepAccum += climbInput * 3.6 * pDt;
@@ -3003,6 +3048,132 @@ export class DawnbellEngine {
   }
 
   private cookFire: { x: number; y: number; z: number } | null = null;
+
+  private updateWeather(dt: number): void {
+    const indoor = inPocket(this.px);
+    this.weather.update(dt);
+    this.biomeTimer -= dt;
+    if (this.biomeTimer <= 0) {
+      this.biomeTimer = 0.5;
+      const wp: WorldPoint = { h: 0, biome: 'meadow', road: 0, forest: 0, kind: 'meadow', region: 0, dx: 0, dz: 0 };
+      const p = sampleWP(this.px, this.pz, wp);
+      this.hereBiome = p.biome;
+      this.hereH = this.py;
+      this.hereRegion = p.region;
+      this.precip = indoor ? 'none' : precipFor(this.weather.kind, p.biome, this.py);
+    }
+    const amount = this.precip === 'dust' ? this.weather.overcast * 0.6 : this.precip === 'snow' ? Math.max(this.weather.wet, this.weather.overcast * 0.6) : this.weather.wet;
+    this.precipFx.update(dt, this.camera.position, this.precip, amount);
+    this.audio.setRain(this.precip === 'rain' ? this.weather.wet * (0.6 + 0.4 * this.weather.storm) : 0);
+
+    // Thunderstorms: lightning flashes, and it is drawn to metal held in the open
+    if (this.boltLife > 0) {
+      this.boltLife -= dt;
+      if (this.boltLife <= 0 && this.lightningBolt) this.lightningBolt.visible = false;
+    }
+    if (this.strikeAt) {
+      this.strikeAt.t -= dt;
+      if (this.strikeAt.onPlayer) {
+        this.strikeAt.x = this.px;
+        this.strikeAt.z = this.pz;
+        if (Math.random() < dt * 14) this.spawnParticles(this.px, this.py + 2.1, this.pz, 0xfff6a0, 2, 2.5, 0, 0.08);
+      }
+      if (this.strikeAt.t <= 0) {
+        const s = this.strikeAt;
+        this.strikeAt = null;
+        this.lightningStrike(s.x, s.z);
+      }
+    } else if (!indoor && this.weather.storm > 0.6 && this.precip === 'rain') {
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        this.lightningTimer = 7 + Math.random() * 12;
+        const w = equippedWeapon(this.gear);
+        const metal = w.kind !== 'club';
+        if (metal && Math.random() < 0.3) {
+          this.strikeAt = { x: this.px, z: this.pz, t: 1.8, onPlayer: true };
+          this.showToast('Your metal weapon is crackling! Lightning is coming. Equip a wooden club or run!', 2.4);
+        } else {
+          const a = Math.random() * Math.PI * 2;
+          const r = 25 + Math.random() * 70;
+          this.lightningStrike(this.px + Math.sin(a) * r, this.pz + Math.cos(a) * r);
+        }
+      }
+    }
+
+    // Temperature: cold heights and the hot desert wear you down unless food or a fire protects you
+    this.tempTimer -= dt;
+    if (this.tempTimer <= 0) {
+      this.tempTimer = 0.5;
+      const raw = indoor ? 0 : temperatureAt(this.hereBiome, this.hereH, this.timeOfDay, this.precip);
+      // Towns and settlements offer shade, wells and hearths: they take the edge off
+      this.tempLevel = this.hereRegion > 0.6 ? raw - Math.sign(raw) : raw;
+    }
+    const t = this.tempLevel;
+    let safe = t === 0 || (t < 0 && !!this.gear.buffs.warm) || (t > 0 && !!this.gear.buffs.cool);
+    if (!safe && t < 0) {
+      for (const cf of this.world.campfires) if (Math.hypot(cf.x - this.px, cf.z - this.pz) < 7) safe = true;
+    }
+    this.satchel.temp = { level: t, safe };
+    this.tempWarned = Math.max(0, this.tempWarned - dt);
+    if (!safe) {
+      if (this.tempWarned <= 0) {
+        this.tempWarned = 60;
+        this.showToast(
+          t < 0
+            ? 'Brr, it is freezing up here! Cook Emberpod Chili, or warm up by a fire.'
+            : 'The heat is fierce! Cook a Mintleaf Cooler to keep going.',
+          3.4
+        );
+      }
+      this.tempHurtTimer += dt;
+      if (this.tempHurtTimer > (Math.abs(t) >= 2 ? 4 : 8)) {
+        this.tempHurtTimer = 0;
+        if (this.inv.hp > 1) {
+          this.inv.hp -= 1;
+          this.audio.playHurt();
+          this.spawnParticles(this.px, this.py + 1.4, this.pz, t < 0 ? 0xbfe4ff : 0xff9a50, 8, 2.5);
+          this.emitHud();
+        }
+      }
+    } else this.tempHurtTimer = 0;
+  }
+
+  private lightningStrike(x: number, z: number): void {
+    const y = getTerrainHeight(x, z);
+    if (!this.lightningBolt) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(16 * 2 * 3), 3));
+      this.lightningBolt = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xf4f8ff, transparent: true, opacity: 0.95, fog: false }));
+      this.lightningBolt.frustumCulled = false;
+      this.scene.add(this.lightningBolt);
+    }
+    const pos = this.lightningBolt.geometry.getAttribute('position') as THREE.BufferAttribute;
+    let px = x + (Math.random() - 0.5) * 6;
+    let py = y + 90;
+    let pz = z + (Math.random() - 0.5) * 6;
+    for (let i = 0; i < 16; i++) {
+      const t = (i + 1) / 16;
+      const nx = i === 15 ? x : x + (Math.random() - 0.5) * 7 * (1 - t);
+      const nz = i === 15 ? z : z + (Math.random() - 0.5) * 7 * (1 - t);
+      const ny = y + 90 * (1 - t);
+      pos.setXYZ(i * 2, px, py, pz);
+      pos.setXYZ(i * 2 + 1, nx, ny, nz);
+      px = nx;
+      py = ny;
+      pz = nz;
+    }
+    pos.needsUpdate = true;
+    this.lightningBolt.visible = true;
+    this.boltLife = 0.16;
+    this.hemiLight.intensity += 2.4;
+    const d = Math.hypot(x - this.px, z - this.pz);
+    setTimeout(() => this.audio.playThunder(Math.min(1, d / 120)), Math.min(2500, d * 9));
+    this.spawnParticles(x, y + 0.4, z, 0xfff6c0, 20, 8, 6, 0.2);
+    if (d < 3.2 && !inPocket(this.px)) {
+      if (this.invulnTimer <= 0) this.takeDamage(4, x + 0.01, z + 0.01);
+      this.showToast('Struck by lightning! Metal weapons draw it in a storm.', 3);
+    }
+  }
 
   /** Food buffs: Sunleaf makes everything cost far less stamina. */
   private buffStamina(next: StaminaState): StaminaState {
@@ -4109,8 +4280,9 @@ export class DawnbellEngine {
       this.timeOfDay === 'day' ? 0x9cd8ff : this.timeOfDay === 'sunset' ? 0xffb278 : 0x3a5c96;
     const hemiGroundHex =
       this.timeOfDay === 'day' ? 0x5c7c48 : this.timeOfDay === 'sunset' ? 0x70483a : 0x162238;
-    const sunIntTarget = this.timeOfDay === 'day' ? 1.78 : this.timeOfDay === 'sunset' ? 1.72 : 0.78;
-    const hemiIntTarget = this.timeOfDay === 'day' ? 0.5 : this.timeOfDay === 'sunset' ? 0.56 : 0.38;
+    const oc = inPocket(this.px) ? 0 : this.weather.overcast;
+    const sunIntTarget = (this.timeOfDay === 'day' ? 1.78 : this.timeOfDay === 'sunset' ? 1.72 : 0.78) * (1 - 0.74 * oc);
+    const hemiIntTarget = (this.timeOfDay === 'day' ? 0.5 : this.timeOfDay === 'sunset' ? 0.56 : 0.38) * (1 + 0.25 * oc);
     const starOpacityTarget = this.timeOfDay === 'starlight' ? 0.94 : this.timeOfDay === 'sunset' ? 0.34 : 0;
     const lanternTarget = this.timeOfDay === 'starlight' ? 2.2 : this.timeOfDay === 'sunset' ? 1.65 : 0.72;
     const fireflyTarget = this.timeOfDay === 'starlight' ? 0.95 : this.timeOfDay === 'sunset' ? 0.82 : 0.42;
@@ -4137,6 +4309,23 @@ export class DawnbellEngine {
     this.hemiLight.groundColor.lerp(_colB.setHex(hemiGroundHex), blend);
     this.sunLight.intensity = damp(this.sunLight.intensity, sunIntTarget, 6, dt);
     this.hemiLight.intensity = damp(this.hemiLight.intensity, hemiIntTarget, 6, dt);
+    if (oc > 0.01) {
+      // Clouds roll in: grey the sky, sun and haze; rain pulls the fog in close
+      const lum = this.timeOfDay === 'day' ? 1 : this.timeOfDay === 'sunset' ? 0.62 : 0.22;
+      const wb = Math.min(1, blend * oc * 1.4);
+      _colA.setRGB(0.42 * lum, 0.48 * lum, 0.55 * lum);
+      _colB.setRGB(0.62 * lum, 0.66 * lum, 0.7 * lum);
+      this.world.skyUniforms.uZenith.value.lerp(_colA, wb);
+      this.world.skyUniforms.uHorizon.value.lerp(_colB, wb);
+      (this.scene.background as THREE.Color).lerp(_colB, wb);
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.color.lerp(_colB, wb);
+        const w = this.weather.wet;
+        this.scene.fog.near = Math.min(this.scene.fog.near, THREE.MathUtils.lerp(150, 18, w));
+        this.scene.fog.far = Math.min(this.scene.fog.far, THREE.MathUtils.lerp(this.viewFar * 0.94, 190, w));
+      }
+      this.sunLight.color.lerp(_colB.setRGB(0.85, 0.88, 0.95), wb * 0.5);
+    }
     const starMat = this.world.starsMesh.material as THREE.PointsMaterial;
     starMat.opacity = damp(starMat.opacity, starOpacityTarget, 4, dt);
     const ffMat = this.world.firefliesMesh.material as THREE.PointsMaterial;

@@ -47,6 +47,9 @@ export class Satchel {
   private open_ = false;
   private atFire = false;
   private tab: 'pack' | 'cook' = 'pack';
+  private tempEdge: HTMLDivElement;
+  /** Temperature Wren feels (-2 freezing .. 2 scorching) and whether food/fire protects her */
+  temp = { level: 0, safe: false };
 
   constructor(private host: SatchelHost) {
     const style = document.createElement('style');
@@ -61,6 +64,9 @@ export class Satchel {
     this.chip.hidden = true;
     this.chip.addEventListener('click', () => this.toggle());
     const mount = document.getElementById('ui-mount') ?? document.body;
+    this.tempEdge = document.createElement('div');
+    this.tempEdge.className = 'temp-edge';
+    mount.appendChild(this.tempEdge);
     mount.appendChild(this.root);
     mount.appendChild(this.chip);
     window.addEventListener('keydown', (e) => {
@@ -130,6 +136,10 @@ export class Satchel {
   /** Update the always-on weapon chip (call from the HUD tick). */
   updateChip(show: boolean): void {
     this.chip.hidden = !show;
+    const t = this.temp.level;
+    const harsh = show && t !== 0 && !this.temp.safe;
+    this.tempEdge.style.opacity = harsh ? String(0.35 + Math.abs(t) * 0.25) : '0';
+    this.tempEdge.dataset.kind = t < 0 ? 'cold' : 'hot';
     if (!show) return;
     const g = this.host.gear();
     const w = g.weapons[g.equipped];
@@ -142,7 +152,10 @@ export class Satchel {
     const html =
       `<div class="gear-weapon">${svg(KIND_ICON[def.kind])}<span>${def.name}</span></div>` +
       (def.durability ? `<div class="gear-bar"><i style="width:${(frac * 100).toFixed(0)}%;background:${col}"></i></div>` : '') +
-      buffs;
+      buffs +
+      (t !== 0
+        ? `<span class="gear-buff" style="--c:${t < 0 ? '#9ad8ff' : '#ffae6a'}">${['Freezing', 'Cold', '', 'Hot', 'Scorching'][t + 2]}${this.temp.safe ? ' (protected)' : ''}</span>`
+        : '');
     if (this.chip.innerHTML !== html) this.chip.innerHTML = html;
   }
 
@@ -263,5 +276,8 @@ const CSS = `
 .gear-bar{height:5px;border-radius:3px;background:rgba(0,0,0,.5);overflow:hidden}
 .gear-bar i{display:block;height:100%}
 .gear-buff{font-size:11px;color:var(--c)}
+.temp-edge{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity 1.2s;z-index:5}
+.temp-edge[data-kind=cold]{background:radial-gradient(ellipse at center,transparent 55%,rgba(160,210,255,.55) 100%)}
+.temp-edge[data-kind=hot]{background:radial-gradient(ellipse at center,transparent 55%,rgba(255,140,60,.45) 100%)}
 @media (max-height:500px){.gear-chip{bottom:auto;top:calc(56px + env(safe-area-inset-top,0px));left:calc(10px + env(safe-area-inset-left,0px));font-size:11px;padding:4px 7px}.sat-panel{max-height:92vh}}
 `;
