@@ -48,6 +48,8 @@ const CHATTER: string[] = [
   'Roads are long out here. If you see a lantern after dark, it is probably a hamlet. Probably.',
   'My gran says the princess used to ride past here on a white mare. Nobody has seen her in years.',
   'There are camps of horned beetles in the hills. Clear one out and they usually leave something shiny behind.',
+  "Rustcloaks, we call them. Guardsmen who walked out on the King and never went home. They camp in the hills with their weapons stacked by the fire. Get to the stack first and they'll have to fight with their fists.",
+  'If one Rustcloak spots you, they all know about it a breath later. They shout like geese.',
   'Strangers rarely come this far from Brackenford. You must have strong boots.',
   'We grow barley, cabbages and a great deal of patience.',
   'The old towers on the ridges were built by the Wardens, back when the bells still rang every morning.',
@@ -121,6 +123,8 @@ export interface PoiHost {
   spawnEnemy: (spec: EnemySpawnSpec) => void;
   removeEnemies: (tag: string) => void;
   campCleared: (campId: string) => boolean;
+  /** Leave a weapon lying in a camp (raiders grab them when the alarm goes up) */
+  campWeapon: (id: string, x: number, z: number) => void;
   inv: () => PlayerInventory;
   say: (lines: DialogueLine[], after?: () => void) => void;
   choose: (speaker: string, text: string, options: SagaChoice[]) => void;
@@ -257,9 +261,30 @@ export class PoiStreamer {
     const kinds: EnemyKind[] =
       p.land === 'swamp' ? ['slime', 'wisp', 'slime'] : p.land === 'canyon' || p.land === 'desert' || p.land === 'hills' ? ['beetle', 'beetle', 'wisp'] : p.land === 'wilds' ? ['beetle', 'wisp', 'wisp'] : ['slime', 'beetle', 'slime'];
     const n = p.kind === 'camp' ? 3 + (p.seed % 3) : 2 + (p.seed % 2);
+    // Rustcloak raiders hold most camps outside the swamps: deserters from the King's guard who
+    // sit around the fire with their weapons stacked nearby. Only some start armed.
+    const raiders = p.land === 'swamp' ? 0 : p.kind === 'camp' ? Math.min(n - 1, 2 + (p.seed % 2)) : p.seed % 2 ? n : 0;
+    const arms = ['iron', 'club', 'spear', 'iron', 'long', 'bone', 'club', 'ember'];
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2 + p.rot;
-      this.host.spawnEnemy({ kind: kinds[i % kinds.length], x: p.x + Math.cos(a) * 6.5, z: p.z + Math.sin(a) * 6.5, campId: p.id, tag: 'poi_' + p.id });
+      const raider = i < raiders;
+      const r = raider ? 4.2 : 6.5;
+      this.host.spawnEnemy({
+        kind: raider ? 'beetle' : kinds[i % kinds.length],
+        variant: raider ? 'bandit' : undefined,
+        weapon: raider && i % 2 === 0 ? arms[(p.seed + i) % arms.length] : undefined,
+        x: p.x + Math.cos(a) * r,
+        z: p.z + Math.sin(a) * r,
+        campId: p.id,
+        tag: 'poi_' + p.id,
+      });
+    }
+    if (raiders > 1) {
+      // the weapon stack by the fire
+      for (let k = 0; k < (p.kind === 'camp' ? 2 : 1); k++) {
+        const a = p.rot + Math.PI * 0.5 + k * 0.7;
+        this.host.campWeapon(arms[(p.seed * 3 + k + 1) % arms.length], p.x + Math.cos(a) * 2.6, p.z + Math.sin(a) * 2.6);
+      }
     }
   }
 

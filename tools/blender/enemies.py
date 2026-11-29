@@ -346,6 +346,84 @@ def wraith():
     return group('E_wraith', {'body': b, 'armL': arm(-1), 'armR': arm(1)})
 
 
+# ------------------------------------------------------------------ Rustcloak raiders
+def bandit():
+    """Deserters from the King's guard who live rough in the hills: patched rust-red cloaks,
+    leather jerkins, a cloth mask and lantern-amber eyes under the hood. The right hand is
+    empty: the game puts whatever weapon they have picked up into it."""
+    cloak = mat('rc_cloak', '#9a4428', 0.9)
+    cloak2 = mat('rc_cloak_patch', '#6e3a24', 0.9)
+    jerkin = mat('rc_jerkin', '#6a4a30', 0.7)
+    cloth = mat('rc_cloth', '#4a4038', 0.85)
+    boot = mat('rc_boot', '#2e241e', 0.6)
+    skin = mat('rc_skin', '#8a6a50', 0.7)
+    mask = mat('rc_mask', '#3a3430', 0.85)
+    copper = mat('rc_copper', '#b8743e', 0.35, 1.0)
+    eye = mat('rc_eye', '#ffd080', 0.2, emit='#ffa030', emit_strength=3.2)
+    void = mat('rc_void', '#120c0a', 0.9)
+    wood = mat('rc_wood', '#7a5434', 0.75)
+
+    def rag(a):
+        return 1.0 + 0.07 * math.sin(a * 11) + 0.04 * math.sin(a * 7 + 2)
+
+    b = []
+    for s in (-1, 1):
+        x = 0.13 * s
+        b.append(tube('leg', [(x, 0.84, 0), (x, 0.46, 0.03), (x, 0.14, 0)], [0.1, 0.085, 0.075], cloth, segs=10))
+        b.append(tube('wrap', [(x, 0.4, 0.03), (x, 0.16, 0.01)], [0.085, 0.08], jerkin, segs=10))
+        b.append(ellipsoid('boot', (x, 0.07, 0.05), (0.09, 0.075, 0.16), boot))
+    b.append(loft('jerkin', [((0, 0.8, 0), 0.22, 0.16, 20), ((0, 1.0, 0), 0.24, 0.17, 20), ((0, 1.25, 0.01), 0.28, 0.19, 20),
+                             ((0, 1.42, 0), 0.25, 0.17, 20), ((0, 1.5, 0), 0.12, 0.1, 20)], jerkin, cap_end=True))
+    b.append(tube('belt', [(0.24 * math.sin(a), 0.92, 0.17 * math.cos(a)) for a in [i * math.tau / 24 for i in range(25)]],
+                  [0.03] * 25, boot, segs=6, cap=False))
+    b.append(rbox('buckle', (0, 0.92, 0.19), (0.08, 0.07, 0.03), copper, bevel=0.3))
+    b.append(rbox('pouch', (0.17, 0.85, 0.12), (0.09, 0.1, 0.06), jerkin, bevel=0.4))
+    # ragged cloak over the shoulders, falling behind
+    c = loft('cloak', [((0, 1.5, -0.02), 0.27, 0.2, 28), ((0, 1.38, -0.04), 0.33, 0.24, 28),
+                       ((0, 1.0, -0.08), 0.34, 0.26, 28, rag), ((0, 0.55, -0.12), 0.34, 0.26, 28, rag)], cloak, closed=True)
+    import bmesh
+    from kit import G
+    bm = bmesh.new()
+    bm.from_mesh(c.data)
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if G(f.calc_center_median())[2] > 0.02 and G(f.calc_center_median())[1] < 1.3], context='FACES')
+    bm.to_mesh(c.data)
+    bm.free()
+    kit.solidify(c, 0.025)
+    b.append(c)
+    b.append(ellipsoid('patch', (0.12, 0.9, -0.36), (0.1, 0.12, 0.03), cloak2))
+    # head: hood, shadowed face, cloth mask and glowing eyes
+    b.append(tube('neck', [(0, 1.48, 0), (0, 1.6, 0.01)], [0.07, 0.07], skin, segs=10))
+    hood = ellipsoid('hood', (0, 1.74, -0.02), (0.2, 0.22, 0.22), cloak, segs=24, rings=14,
+                     deform=lambda x, y, z: (x, y + 0.08 * max(0, -z) / 0.22 * (y > 0), z))
+    bm = bmesh.new()
+    bm.from_mesh(hood.data)
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if G(f.calc_center_median())[2] > 0.08 and G(f.calc_center_median())[1] < 1.82], context='FACES')
+    bm.to_mesh(hood.data)
+    bm.free()
+    kit.solidify(hood, 0.025)
+    b.append(hood)
+    b.append(ellipsoid('void', (0, 1.72, 0.0), (0.16, 0.18, 0.17), void))
+    b.append(ellipsoid('brow', (0, 1.78, 0.1), (0.13, 0.06, 0.07), skin))
+    b.append(ellipsoid('mask', (0, 1.66, 0.12), (0.14, 0.08, 0.08), mask))
+    b += eye_pair(0.055, 1.73, 0.155, 0.022, None, None, eye)
+    b.append(tube('scarf', [(0.17 * math.sin(a), 1.52, 0.13 * math.cos(a) + 0.01) for a in [i * math.tau / 20 for i in range(21)]],
+                  [0.04] * 21, mask, segs=8, cap=False))
+
+    def arm(s):
+        x = 0.36 * s
+        a = [ellipsoid('shoulder', (x, 1.38, 0), (0.1, 0.09, 0.1), cloak),
+             tube('arm', [(x, 1.36, 0), (x * 1.04, 1.1, 0.03), (x * 1.04, 0.88, 0.07)], [0.075, 0.065, 0.06], jerkin, segs=10),
+             tube('bracer', [(x * 1.04, 1.04, 0.04), (x * 1.04, 0.9, 0.07)], [0.07, 0.066], boot, segs=10),
+             ellipsoid('fist', (x * 1.04, 0.84, 0.08), (0.06, 0.065, 0.065), skin)]
+        if s < 0:
+            # a scavenged wooden buckler with a copper boss
+            a.append(tube('buckler', [(x * 1.04 - 0.08, 0.98, 0.16), (x * 1.04 - 0.11, 0.98, 0.16)], [0.2, 0.2], wood, segs=20))
+            a.append(ellipsoid('boss', (x * 1.04 - 0.12, 0.98, 0.16), (0.03, 0.06, 0.06), copper))
+        return a
+
+    return group('E_bandit', {'body': b, 'armL': arm(-1), 'armR': arm(1)})
+
+
 def build(out_path):
     kit.reset()
     kit._mats.clear()
@@ -353,7 +431,7 @@ def build(out_path):
         slime('slime', '#4cd040', '#9cff70'), slime('gloom', '#5e4a86', '#b08ae8'),
         beetle(), crab(), rat('rat', '#7d6a60'), rat('ratking', '#8a7068', crown=True), wisp(), sentinel(),
         knight('knight', '#5a606c', '#3a5a4a'), knight('captain', '#6e7380', '#c83a3a', cape=True),
-        knight('royal', '#c8a83a', '#1f2a5a', cape=True), wraith(),
+        knight('royal', '#c8a83a', '#1f2a5a', cape=True), wraith(), bandit(),
     ]
     meshes = [c for r in roots for c in r.children]
     for i, m in enumerate(meshes):

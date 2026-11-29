@@ -152,7 +152,36 @@ export class GearWorld {
     }
   }
 
-  /** Clear everything (new game). */
+  /** Nearest weapon lying within r of (x, z), so raiders can arm themselves. */
+  findWeapon(x: number, z: number, r: number): { x: number; z: number; id: string; ref: unknown } | null {
+    let best: Pickup | null = null;
+    let bd = r;
+    for (const p of this.pickups) {
+      if (p.kind !== 'weapon') continue;
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d <= bd) {
+        bd = d;
+        best = p;
+      }
+    }
+    return best ? { x: best.x, z: best.z, id: best.id, ref: best } : null;
+  }
+
+  /** A raider picks a weapon up off the ground. */
+  takeWeapon(ref: unknown): boolean {
+    const i = this.pickups.indexOf(ref as Pickup);
+    if (i < 0) return false;
+    this.pickups[i].obj.removeFromParent();
+    this.pickups.splice(i, 1);
+    return true;
+  }
+
+  /** A weapon model on its own (for a raider's hand). */
+  weaponModel(id: WeaponId): THREE.Object3D | null {
+    return modelClone(WEAPONS[id].model);
+  }
+
+    /** Clear everything (new game). */
   reset(): void {
     for (const p of this.pickups) p.obj.removeFromParent();
     this.pickups = [];

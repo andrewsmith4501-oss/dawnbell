@@ -953,6 +953,10 @@ export class DawnbellEngine {
       spawnEnemy: (spec) => this.enemies.spawn(spec),
       removeEnemies: (tag) => this.enemies.removeTagged(tag),
       campCleared: (id) => this.enemies.isCampCleared(id),
+      campWeapon: (id, x, z) => {
+        // one weapon per spot: camps that refill don't pile up a stack of loot
+        if (!this.gearWorld.findWeapon(x, z, 3)) this.gearWorld.dropWeapon(id as WeaponId, x, getTerrainHeight(x, z), z);
+      },
       inv: () => this.inv,
       say: (lines, after) => this.enqueueDialogue(lines, after),
       choose: (speaker, text, options) => this.presentChoice(speaker, text, options),
@@ -992,6 +996,19 @@ export class DawnbellEngine {
     this.scene.add(this.pip.root);
 
     this.enemies = new EnemyManager(this.scene, this.mats);
+    // Rustcloak raiders arm themselves from weapons lying about (and drop them when knocked flat)
+    this.enemies.armory = {
+      find: (x, z, r) => this.gearWorld.findWeapon(x, z, r),
+      take: (ref) => this.gearWorld.takeWeapon(ref),
+      model: (id) => (id in WEAPONS ? this.gearWorld.weaponModel(id as WeaponId) : null),
+      drop: (id, x, y, z) => {
+        if (id in WEAPONS) this.gearWorld.dropWeapon(id as WeaponId, x, Math.max(y, getTerrainHeight(x, z)), z);
+      },
+      stats: (id) => {
+        const w = WEAPONS[id as WeaponId];
+        return w ? { damage: w.power >= 2 ? 3 : 2, reach: Math.max(0, w.reach) } : { damage: 1, reach: 0 };
+      },
+    };
     this.enemies.spawnAll();
     loadModel('enemies')
       .then((g) => this.enemies.useModels(g))
@@ -3537,7 +3554,8 @@ export class DawnbellEngine {
   private handleEnemyKilled(e: EnemyEntity): void {
     this.enemiesDefeated++;
     {
-      const drop = weaponDrop(e.variant ?? (e.kind === 'wisp' ? 'gloom' : e.kind), Math.random());
+      // a raider drops what was in their hand; beasts sometimes leave something behind
+      const drop = e.weapon ? (e.weapon as WeaponId) : weaponDrop(e.variant ?? (e.kind === 'wisp' ? 'gloom' : e.kind), Math.random());
       if (drop) this.gearWorld.dropWeapon(drop, e.x, e.y, e.z);
     }
     this.saga.onEnemyKilled(e);
