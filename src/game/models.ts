@@ -11,7 +11,7 @@ const loaded = new Map<string, GLTF>();
 // Test-build hosts that only serve common web types can ship the .glb files renamed (VITE_MODEL_EXT=.wasm)
 const MODEL_EXT: string = (import.meta.env.VITE_MODEL_EXT as string | undefined) || '.glb';
 
-export const MODEL_NAMES = ['wren', 'enemies', 'flora', 'npcs', 'people', 'town'] as const;
+export const MODEL_NAMES = ['wren', 'enemies', 'flora', 'npcs', 'people', 'town', 'stag'] as const;
 
 export function loadModel(name: string): Promise<GLTF> {
   let p = cache.get(name);

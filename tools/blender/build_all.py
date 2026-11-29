@@ -40,6 +40,12 @@ try:
 except ImportError:
     pass
 
+try:
+    import mount  # noqa: E402
+    BUILDS.update(mount.BUILDS)
+except ImportError:
+    pass
+
 if __name__ == '__main__':
     names = sys.argv[1:] or list(BUILDS)
     os.makedirs(OUT, exist_ok=True)

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { loadModel, loadedModel, markRest, applyWrenModel, setTownPieces } from './models';
 import { createGear, loadGear, equippedWeapon, wearWeapon, addWeapon, dropWeapon as dropGearWeapon, cook, eat, tickBuffs, weaponDrop, WEAPONS, INGREDIENTS, DISH_BY_ID, DISHES, type GearState, type DishId, type WeaponId, type IngredientId } from './gear';
 import { GearWorld } from './gearWorld';
+import { Hearthstag, SEAT_Y } from './mount';
 import { Weather, PrecipFx, precipFor, temperatureAt, type Precip, type WeatherKind } from './weather';
 import { sampleWorldPoint as sampleWP, type WorldPoint } from './math';
 import { Satchel } from '../ui/satchel';
@@ -365,6 +366,13 @@ export class DawnbellEngine {
   private strikeAt: { x: number; z: number; t: number; onPlayer: boolean } | null = null;
   private slipTimer = 0;
   private slipWarned = false;
+  private stag: Hearthstag | null = null;
+  private riding = false;
+  private taming = 0;
+  private spurs = 3;
+  private spurTimer = 0;
+  private gallopTimer = 0;
+  private stagSaved: { tamed: boolean; x: number; z: number } | null = null;
   private packFullToast = 0;
   private pois!: PoiStreamer;
   private streamTier: 'low' | 'medium' | 'high' | '' = '';
@@ -576,6 +584,7 @@ export class DawnbellEngine {
           worldV: 3,
           discovered: [...this.discovered],
           gear: this.gear,
+          stag: this.stag ? { tamed: this.stag.tamed, x: this.stag.x, z: this.stag.z } : this.stagSaved,
         })
       );
     } catch {
@@ -608,6 +617,8 @@ export class DawnbellEngine {
         }
         this.saga.load(data.saga);
         this.gear = loadGear(data.gear);
+        this.stagSaved = data.stag && typeof data.stag.x === 'number' ? { tamed: !!data.stag.tamed, x: data.stag.x, z: data.stag.z } : null;
+        this.placeStag();
         this.showWeaponModel();
         this.discovered = new Set(Array.isArray(data.discovered) ? data.discovered : []);
         if (data.worldPos && typeof data.worldPos.x === 'number') {
@@ -913,6 +924,11 @@ export class DawnbellEngine {
     this.gearWorld = new GearWorld((x, z) => this.flora.underBuilding(x, z, 1));
     this.scene.add(this.gearWorld.group);
     this.scene.add(this.precipFx.mesh);
+    this.placeStag();
+    loadModel('stag').then(() => this.stag?.build()).catch(() => {});
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyX' && !e.repeat && this.gameState === 'playing' && !this.mapOpen && !this.satchelOpen) this.whistle();
+    });
     {
       const wq = new URLSearchParams(location.search).get('weather');
       if (wq === 'clear' || wq === 'cloudy' || wq === 'rain' || wq === 'storm') {
@@ -1336,6 +1352,9 @@ export class DawnbellEngine {
     this.inv = createInitialInventory();
     this.gear = createGear();
     this.gearWorld?.reset();
+    this.stagSaved = null;
+    this.riding = false;
+    this.placeStag();
     this.showWeaponModel();
     this.story = createStoryState(startChapter);
     this.sideQuests = createSideQuestState();
@@ -2103,6 +2122,8 @@ export class DawnbellEngine {
       if (this.comboResetTimer === 0) this.comboStep = 1;
     }
     if (this.dodgeTimer > 0) this.dodgeTimer = Math.max(0, this.dodgeTimer - realDt);
+
+    if (this.riding && this.stag) return this.updateRiding(realDt, inp);
 
     // Bow Aiming (Right Click / B / RT)
     const wantAim = inp.aimHeld && !this.climbing && !this.swimming && this.inv.arrows > 0;
@@ -3049,6 +3070,203 @@ export class DawnbellEngine {
 
   private cookFire: { x: number; y: number; z: number } | null = null;
 
+  /** Put the Hearthstag in the world: where it was left if tamed, else grazing near the overlook. */
+  private placeStag(): void {
+    if (!this.gearWorld) return;
+    const home = toWorld(14, 36);
+    const at = this.stagSaved ?? { tamed: false, x: home.x, z: home.z };
+    if (!this.stag) {
+      this.stag = new Hearthstag(at.x, at.z);
+      this.scene.add(this.stag.root);
+    }
+    this.stag.x = at.x;
+    this.stag.z = at.z;
+    this.stag.homeX = at.tamed ? at.x : home.x;
+    this.stag.homeZ = at.tamed ? at.z : home.z;
+    this.stag.y = getTerrainHeight(at.x, at.z);
+    this.stag.tamed = at.tamed;
+    this.stag.ridden = false;
+    this.stag.build();
+    this.updateWhistleButton();
+  }
+
+  private stagSolid = (x: number, z: number): { x: number; z: number } => {
+    const st = this.stag!;
+    const r = resolveActorAgainstColliders(x, st.y + 0.3, z, 0.7, 1.9, this.world.colliders, { stepUpHeight: DEFAULT_STEP_UP_HEIGHT, passes: 2 });
+    return { x: r.x, z: r.z };
+  };
+
+  private updateStag(dt: number): void {
+    const st = this.stag;
+    if (!st) return;
+    if (!st.ready) st.build();
+    if (!this.riding) {
+      const far = Math.hypot(st.x - this.px, st.z - this.pz);
+      if (far < 260 || st.coming) st.idle(dt, this.px, this.pz, this.stagSolid);
+    }
+    st.animate(dt, this.elapsedSeconds);
+  }
+
+  private mountStag(): void {
+    const st = this.stag;
+    if (!st || this.riding) return;
+    this.riding = true;
+    st.ridden = true;
+    st.coming = false;
+    this.gliding = false;
+    this.isAiming = false;
+    this.shieldSurfing = false;
+    this.lockedTarget = null;
+    if (!st.tamed) {
+      this.taming = 4.5;
+      this.showToast('Hold on! Keep your stamina up while it bucks.', 2.4);
+    } else this.showToast('Riding Bramble. Roll (C) spurs to a gallop, E to get off.', 2.6);
+    this.audio.playJump();
+  }
+
+  private dismountStag(thrown = false): void {
+    const st = this.stag;
+    this.riding = false;
+    if (!st) return;
+    st.ridden = false;
+    const side = thrown ? 2.2 : 1.3;
+    this.px = st.x + Math.cos(st.yaw) * side;
+    this.pz = st.z - Math.sin(st.yaw) * side;
+    this.py = getTerrainHeight(this.px, this.pz) + 0.3;
+    this.pvx = thrown ? Math.cos(st.yaw) * 5 : 0;
+    this.pvz = thrown ? -Math.sin(st.yaw) * 5 : 0;
+    this.pvy = thrown ? 5 : 0;
+    this.grounded = false;
+    st.speed = 0;
+    if (thrown) {
+      st.coming = false;
+      st.speed = 6;
+    }
+    this.saveProgress();
+  }
+
+  private updateRiding(dt: number, inp: ReturnType<InputManager['poll']>): number {
+    const st = this.stag!;
+    let wantSpeed = 0;
+    let wantYaw: number | null = null;
+    const forwardX = Math.sin(this.camYaw);
+    const forwardZ = Math.cos(this.camYaw);
+    const wishX = -forwardZ * inp.moveX + forwardX * -inp.moveZ;
+    const wishZ = forwardX * inp.moveX + forwardZ * -inp.moveZ;
+    const mag = Math.min(1, Math.hypot(wishX, wishZ));
+    this.spurTimer += dt;
+    if (this.spurTimer > 4 && this.spurs < 3) {
+      this.spurTimer = 0;
+      this.spurs += 1;
+    }
+    this.gallopTimer = Math.max(0, this.gallopTimer - dt);
+
+    if (this.taming > 0) {
+      // Calming a wild one: it bucks and drags you around; stamina is your grip
+      this.taming -= dt;
+      st.buck(this.elapsedSeconds);
+      wantSpeed = 3 + Math.sin(this.elapsedSeconds * 2.3) * 2;
+      wantYaw = st.yaw + Math.sin(this.elapsedSeconds * 1.7) * 1.5;
+      this.stamina = { ...this.stamina, current: Math.max(0, this.stamina.current - dt * 16) };
+      if (this.stamina.current <= 0) {
+        this.stamina = { ...this.stamina, exhausted: true };
+        this.taming = 0;
+        this.showToast('Thrown off! Get your stamina back and try again.', 2.6);
+        this.dismountStag(true);
+        return 0;
+      }
+      if (this.taming <= 0) {
+        st.tamed = true;
+        this.stagSaved = { tamed: true, x: st.x, z: st.z };
+        this.audio.playShrineActivate();
+        this.spawnParticles(st.x, st.y + 2, st.z, 0xffd070, 22, 5, -2);
+        this.showToast('The Hearthstag trusts you now. You name her Bramble! Whistle (X or the horn button) to call her.', 4.5);
+        this.updateWhistleButton();
+        this.saveProgress();
+      }
+    } else {
+      if (inp.dodgePressed && this.spurs > 0 && mag > 0.2) {
+        this.spurs -= 1;
+        this.spurTimer = 0;
+        this.gallopTimer = 2.6;
+        this.audio.playGale();
+        this.spawnParticles(st.x, st.y + 0.3, st.z, 0xd8c8a0, 10, 4, 3, 0.18);
+      }
+      if (mag > 0.15) {
+        wantYaw = Math.atan2(wishX, wishZ);
+        wantSpeed = this.gallopTimer > 0 ? 16 : mag > 0.65 ? 9.5 : 4.5;
+        // a road under hoof is quicker still
+        if (getRoadFactor(st.x, st.z) > 0.4) wantSpeed *= 1.12;
+      }
+      if (inp.jumpPressed) {
+        this.input.consumeJumpBuffer();
+        st.jump();
+        this.audio.playJump();
+      }
+      if (inp.interactPressed) {
+        this.dismountStag(false);
+        return 0;
+      }
+    }
+    const turn = 2.6 - Math.min(1.2, st.speed * 0.07);
+    st.drive(dt, wantSpeed, wantYaw, turn, this.stagSolid);
+    this.px = st.x;
+    this.pz = st.z;
+    this.py = st.y + SEAT_Y + (st.speed > 0.5 ? Math.abs(Math.sin(this.elapsedSeconds * (4 + st.speed * 0.6))) * 0.05 : 0);
+    this.pYaw = st.yaw;
+    this.pvx = Math.sin(st.yaw) * st.speed;
+    this.pvz = Math.cos(st.yaw) * st.speed;
+    this.pvy = 0;
+    this.grounded = true;
+    this.climbing = false;
+    this.swimming = false;
+    // no catching your breath while a wild one is still bucking
+    if (this.taming <= 0) this.stamina = this.buffStamina(stepStamina(this.stamina, 'idle', dt, true));
+    return Math.min(1, st.speed / 9);
+  }
+
+  private whistleBtn: HTMLButtonElement | null = null;
+  private updateWhistleButton(): void {
+    const show = !!this.stag?.tamed;
+    if (!this.whistleBtn) {
+      const bar = document.querySelector('.hud-top-right');
+      if (!bar) return;
+      const b = document.createElement('button');
+      b.id = 'btn-whistle';
+      b.className = 'icon-btn';
+      b.tabIndex = -1;
+      b.title = 'Whistle for Bramble (X)';
+      b.setAttribute('aria-label', 'Whistle for Bramble');
+      b.innerHTML = '<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M4 14c0-3 3-5 7-5h6l3-3v12l-3-3h-6c-1 0-2 .2-3 .6L6 18l-.5-2.6C4.6 15 4 14.6 4 14z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>';
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.whistle();
+      });
+      bar.insertBefore(b, bar.querySelector('#btn-satchel') ?? bar.firstChild);
+      this.whistleBtn = b;
+    }
+    this.whistleBtn.hidden = !show;
+  }
+
+  private whistle(): void {
+    const st = this.stag;
+    if (!st || !st.tamed || this.riding) return;
+    this.audio.playParry();
+    const d = Math.hypot(st.x - this.px, st.z - this.pz);
+    if (d > 140) {
+      // Out of earshot: she finds her way to somewhere just behind you
+      const bx = this.px - Math.sin(this.camYaw) * 40;
+      const bz = this.pz - Math.cos(this.camYaw) * 40;
+      if (getTerrainHeight(bx, bz) > WATER_Y) {
+        st.x = bx;
+        st.z = bz;
+        st.y = getTerrainHeight(bx, bz);
+      }
+    }
+    st.coming = true;
+    this.showToast('You whistle for Bramble.', 1.6);
+  }
+
   private updateWeather(dt: number): void {
     const indoor = inPocket(this.px);
     this.weather.update(dt);
@@ -3933,6 +4151,7 @@ export class DawnbellEngine {
 
   private updatePickupsAndInteractions(realDt: number, inp: ReturnType<InputManager['poll']>): void {
     this.updateGear(realDt);
+    this.updateStag(realDt);
     // Auto-collect nearby apples & marks
     for (const p of this.world.pickups) {
       if (p.collected) continue;
@@ -4109,6 +4328,17 @@ export class DawnbellEngine {
         const label = vein.tier === 'mithril' ? 'Mithril' : vein.tier === 'gold' ? 'Gold' : 'Copper';
         this.promptLabel = `Mine ${label} Ore Vein`;
         this.nearestInteractAction = () => this.handleMineOre(vein);
+      }
+    }
+
+    // 7a. The Hearthstag
+    if (this.stag && this.stag.ready && !this.riding) {
+      const st = this.stag;
+      const d = Math.hypot(st.x - this.px, st.z - this.pz);
+      if (d < 2.7 && Math.abs(st.y - this.py) < 2 && d < bestDist) {
+        bestDist = d;
+        this.promptLabel = st.tamed ? 'Ride Bramble' : 'Calm the wild Hearthstag';
+        this.nearestInteractAction = () => this.mountStag();
       }
     }
 
@@ -4658,7 +4888,7 @@ export class DawnbellEngine {
     H.contactShadow.position.set(this.px, Math.max(WATER_Y + 0.04, groundY + 0.04), this.pz);
     const heightAbove = Math.max(0, this.py - groundY);
     H.contactShadow.scale.setScalar(clamp(1 - heightAbove * 0.07, 0.25, 1));
-    H.contactShadow.visible = !this.climbing && !this.swimming;
+    H.contactShadow.visible = !this.climbing && !this.swimming && !this.riding;
 
     // Hit flash on Wren
     for (const m of H.flashMats) {
@@ -4675,7 +4905,7 @@ export class DawnbellEngine {
     }
 
     // Equipment visibility toggles (Paraglider, Bow, Shield on hand vs back vs underfoot, Dawn Lamp!)
-    const stowHands = this.gliding || this.climbing || this.swimming || this.isAiming || this.shieldSurfing;
+    const stowHands = this.gliding || this.climbing || this.swimming || this.isAiming || this.shieldSurfing || this.riding;
     H.gliderGroup.visible = this.gliding;
     H.bowGroup.visible = this.isAiming;
     H.bowArrow.visible = this.isAiming && this.inv.arrows > 0;
@@ -4758,6 +4988,19 @@ export class DawnbellEngine {
       H.armL.rotation.set(-1.8, 0.4, -0.2);
       H.legL.rotation.x = -0.35;
       H.legR.rotation.x = 0.42;
+    } else if (this.riding) {
+      // Seated astride the Hearthstag, reins in both hands
+      const sp = this.stag ? this.stag.speed : 0;
+      const jig = Math.sin(t * (6 + sp * 0.6)) * Math.min(0.06, sp * 0.005);
+      H.body.rotation.set(0.08 + Math.min(0.22, sp * 0.014) + jig, 0, 0);
+      H.legL.rotation.set(-1.25, 0, -0.42);
+      H.legR.rotation.set(-1.25, 0, 0.42);
+      H.shinL.rotation.x = 1.35;
+      H.shinR.rotation.x = 1.35;
+      H.armL.rotation.set(-0.75, 0, 0.15);
+      H.armR.rotation.set(-0.75, 0, -0.15);
+      H.elL.rotation.x = -0.7;
+      H.elR.rotation.x = -0.7;
     } else if (this.shieldSurfing) {
       // Crouched snowboarder stance balancing atop the Dawnbell Kite Shield!
       H.body.rotation.set(0.14, 0.55, clamp((this.pvx * Math.cos(this.pYaw) - this.pvz * Math.sin(this.pYaw)) * 0.03, -0.25, 0.25));
@@ -4865,10 +5108,10 @@ export class DawnbellEngine {
     }
 
     const pivotX = this.px;
-    const pivotY = this.py + (this.isAiming ? 1.62 : 1.75);
+    const pivotY = this.py + (this.isAiming ? 1.62 : this.riding ? 1.2 : 1.75);
     const pivotZ = this.pz;
 
-    let dist = this.isAiming ? 3.1 : this.gliding ? 9.5 : this.saga?.currentRoom ? 5.4 : 7.8;
+    let dist = this.isAiming ? 3.1 : this.gliding ? 9.5 : this.riding ? 9 : this.saga?.currentRoom ? 5.4 : 7.8;
     const rightOffset = this.isAiming ? 0.95 : 0;
 
     const cosP = Math.cos(this.camPitch);
