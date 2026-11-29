@@ -2,6 +2,8 @@
 // player. Close trees use the full storybook tree; distant ones use a two-block stand-in so
 // forests still show on the hills far away.
 import * as THREE from 'three';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadModel } from './models';
 import { WATER_Y, fbm2, getTerrainHeight, hash2, sampleWorldPoint, smoothstep, type WorldPoint } from './math';
 import type { MaterialLibrary } from './voxelBuilder';
 import type { SolidCollider } from './collision';
@@ -15,12 +17,14 @@ export interface FloraSettings {
   maxLiteTrees: number;
   /** Multiplier on how many trees grow */
   density: number;
+  /** Use the denser Blender meshes for crowns, bushes and rocks */
+  hiPoly?: boolean;
 }
 
 export const FLORA_TIERS: Record<'low' | 'medium' | 'high', FloraSettings> = {
   low: { detailRadius: 110, liteRadius: 420, grassRadius: 46, maxDetailTrees: 1500, maxLiteTrees: 6000, density: 0.75 },
   medium: { detailRadius: 150, liteRadius: 620, grassRadius: 60, maxDetailTrees: 2600, maxLiteTrees: 11000, density: 0.9 },
-  high: { detailRadius: 200, liteRadius: 880, grassRadius: 78, maxDetailTrees: 4200, maxLiteTrees: 20000, density: 1 },
+  high: { detailRadius: 200, liteRadius: 880, grassRadius: 78, maxDetailTrees: 4200, maxLiteTrees: 20000, density: 1, hiPoly: true },
 };
 
 type TreeKind = 'oak' | 'blossom' | 'birch' | 'willow' | 'snowpine' | 'pine' | 'palm' | 'ashen';
@@ -74,6 +78,76 @@ interface FloraChunk {
 }
 
 const _d = new THREE.Object3D();
+
+/* ---------- Blender flora geometry, shared with the hand-placed instanced flora in world.ts ---------- */
+const CROWNS = new Set(['lowC', 'sideCA', 'sideCB', 'topC', 'liteCrown', 'liteTop', 'bushBase', 'bushTop']);
+const boxToPart = new Map<string, string>();
+const geoCache = new Map<string, THREE.BufferGeometry>();
+const boxKey = (w: number, h: number, d: number) => `${w.toFixed(2)},${h.toFixed(2)},${d.toFixed(2)}`;
+
+export function floraGeometry(g: GLTF, name: string, hi: boolean): THREE.BufferGeometry | null {
+  const ck = name + (hi ? '_hi' : '');
+  const cached = geoCache.get(ck);
+  if (cached) return cached;
+  const src = ((hi && g.scene.getObjectByName(name + '_hi')) || g.scene.getObjectByName(name)) as THREE.Mesh | undefined;
+  if (!src?.isMesh) return null;
+  const geo = src.geometry.clone();
+  const pos = geo.getAttribute('position');
+  if (!geo.getAttribute('uv')) {
+    const uv = new Float32Array(pos.count * 2);
+    for (let k = 0; k < pos.count; k++) {
+      const x = pos.getX(k), y = pos.getY(k), z = pos.getZ(k);
+      uv[k * 2] = x * 0.9 + z * 0.6;
+      uv[k * 2 + 1] = y + (x - z) * 0.3;
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  }
+  if (CROWNS.has(name)) {
+    // soft, rounded light on foliage: bend normals towards the clump's centre-out direction
+    const nrm = geo.getAttribute('normal');
+    const v = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    for (let k = 0; k < pos.count; k++) {
+      v.set(pos.getX(k), pos.getY(k) * 1.4, pos.getZ(k)).normalize();
+      n.set(nrm.getX(k), nrm.getY(k), nrm.getZ(k)).lerp(v, 0.75).normalize();
+      nrm.setXYZ(k, n.x, n.y, n.z);
+    }
+  }
+  geoCache.set(ck, geo);
+  return geo;
+}
+
+const vcMats = new Map<THREE.Material, THREE.Material>();
+function withVertexColors(m: THREE.Material): THREE.Material {
+  let c = vcMats.get(m);
+  if (!c) {
+    c = m.clone();
+    (c as THREE.MeshStandardMaterial).vertexColors = true;
+    c.onBeforeCompile = m.onBeforeCompile;
+    const key = m.customProgramCacheKey();
+    c.customProgramCacheKey = () => key + '-vc';
+    vcMats.set(m, c);
+  }
+  return c;
+}
+
+/** Swap box-shaped instanced flora anywhere under root for the Blender shapes. */
+export function swapBoxFlora(root: THREE.Object3D, g: GLTF, hi: boolean): number {
+  let n = 0;
+  root.traverse((o) => {
+    const im = o as THREE.InstancedMesh;
+    if (!im.isInstancedMesh || im.geometry.type !== 'BoxGeometry') return;
+    const p = (im.geometry as THREE.BoxGeometry).parameters;
+    const part = boxToPart.get(boxKey(p.width, p.height, p.depth));
+    if (!part) return;
+    const geo = floraGeometry(g, part, hi);
+    if (!geo) return;
+    im.geometry = geo;
+    im.material = Array.isArray(im.material) ? im.material.map(withVertexColors) : withVertexColors(im.material);
+    n++;
+  });
+  return n;
+}
 const _c = new THREE.Color();
 const _wp: WorldPoint = { h: 0, biome: 'meadow', road: 0, forest: 0, kind: 'meadow', region: 0, dx: 0, dz: 0 };
 
@@ -103,7 +177,8 @@ export class FloraStreamer {
       shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;').replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         float tip = step(0.05, position.y);
+         float tip = clamp((position.y + 0.21) / 0.42, 0.0, 1.0);
+         tip *= tip;
          #ifdef USE_INSTANCING
            vec3 instPos = instanceMatrix[3].xyz;
            transformed.x += sin(uTime * 2.4 + instPos.x * 0.38 + instPos.z * 0.32) * 0.14 * tip;
@@ -135,6 +210,10 @@ export class FloraStreamer {
       [box(0.08, 0.42, 0.18), grassMat, false],
       [box(0.18, 0.34, 0.08), grassMat, false],
     ];
+    defs.forEach(([geo], i) => {
+      const p = (geo as THREE.BoxGeometry).parameters;
+      boxToPart.set(boxKey(p.width, p.height, p.depth), PART_NAMES[i]);
+    });
     const caps = this.capacities();
     defs.forEach(([geo, mat, shadow], i) => {
       const im = new THREE.InstancedMesh(geo, mat, caps[i]);
@@ -148,6 +227,46 @@ export class FloraStreamer {
       this.meshes.push(im);
       this.group.add(im);
     });
+    // Swap the boxes for Blender-made organic shapes once they arrive
+    this.floraMats = [trunkMat, leafMat, plainMat, rockMat, grassMat];
+    leafMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = grassUniforms.uTime;
+      shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;').replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         #ifdef USE_INSTANCING
+           vec3 lp = instanceMatrix[3].xyz;
+           float sway = (position.y + 1.0) * 0.045;
+           transformed.x += sin(uTime * 1.1 + lp.x * 0.13 + lp.z * 0.07) * sway;
+           transformed.z += cos(uTime * 0.9 + lp.z * 0.11) * sway * 0.6;
+         #endif`
+      );
+    };
+    leafMat.customProgramCacheKey = () => 'dawnbell-leaf-sway';
+    loadModel('flora')
+      .then((g) => {
+        this.useModels(g);
+        this.onModels?.(g);
+      })
+      .catch((e) => console.warn('Flora models failed to load; keeping block flora', e));
+  }
+
+  private floraMats: THREE.MeshStandardMaterial[] = [];
+  /** Called once the Blender flora has loaded */
+  onModels?: (g: GLTF) => void;
+
+  private models: GLTF | null = null;
+
+  private useModels(g: GLTF): void {
+    this.models = g;
+    this.meshes.forEach((im, i) => {
+      const geo = floraGeometry(g, PART_NAMES[i], !!this.settings.hiPoly);
+      if (geo) im.geometry = geo;
+    });
+    for (const m of this.floraMats) {
+      m.vertexColors = true;
+      m.needsUpdate = true;
+    }
   }
 
   private capacities(): number[] {
@@ -469,7 +588,11 @@ export class FloraStreamer {
     this.chunks.clear();
     this.shownSig = '';
     this.dirty = true;
-    if (settings) this.settings = settings;
+    if (settings) {
+      const swap = !!settings.hiPoly !== !!this.settings.hiPoly;
+      this.settings = settings;
+      if (swap && this.models) this.useModels(this.models);
+    }
   }
 
   get treeCount(): number {

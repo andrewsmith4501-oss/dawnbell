@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { applyEnemyModel, enemyModelKey } from './models';
 import { getTerrainHeight, WATER_Y, clamp, dampAngle } from './math';
 import { AttackTokenPool, computeStillstoneLaunch } from './mechanics';
 import { MaterialLibrary, addVoxelBox, createContactShadow } from './voxelBuilder';
@@ -396,6 +398,17 @@ function buildEnemyVisual(
 }
 
 export class EnemyManager {
+  /** Blender-made enemy models once loaded (voxel enemies are used until then) */
+  private models: GLTF | null = null;
+
+  useModels(gltf: GLTF): void {
+    this.models = gltf;
+    for (const e of this.enemies) {
+      const vis = { body: e.body, armL: e.armL, armR: e.armR, coreMesh: e.coreMesh, flashMats: e.flashMats };
+      if (applyEnemyModel(gltf, vis, enemyModelKey(e.kind, e.variant))) e.coreMesh = vis.coreMesh;
+    }
+  }
+
   readonly enemies: EnemyEntity[] = [];
   readonly projectiles: EnemyProjectile[] = [];
   readonly tokenPool = new AttackTokenPool(3);
@@ -450,6 +463,7 @@ export class EnemyManager {
       const idx = this.spawnSerial++;
       const y = Math.max(WATER_Y + 0.1, getTerrainHeight(spec.x, spec.z));
       const vis = buildEnemyVisual(this.mats, spec.kind, spec.variant);
+      if (this.models) applyEnemyModel(this.models, vis, enemyModelKey(spec.kind, spec.variant));
       if (spec.scale && spec.scale !== 1) {
         vis.root.scale.setScalar(spec.scale);
         vis.radius *= spec.scale;

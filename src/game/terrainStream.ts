@@ -133,6 +133,7 @@ export function buildGroundGeometry(x0: number, z0: number, size: number, segs: 
   const pos = new Float32Array(vCount * 3);
   const col = new Float32Array(vCount * 3);
   const uv = new Float32Array(vCount * 2);
+  const nor = new Float32Array(vCount * 3);
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const x = x0 + i * step;
@@ -147,6 +148,9 @@ export function buildGroundGeometry(x0: number, z0: number, size: number, segs: 
       const ny = 1 / Math.sqrt(1 + nx * nx + nz * nz);
       const slope = 1 - ny;
       const v = j * n + i;
+      nor[v * 3] = nx * ny;
+      nor[v * 3 + 1] = ny;
+      nor[v * 3 + 2] = nz * ny;
       pos[v * 3] = x;
       pos[v * 3 + 1] = p.h;
       pos[v * 3 + 2] = z;
@@ -186,6 +190,9 @@ export function buildGroundGeometry(x0: number, z0: number, size: number, segs: 
     col[v * 3 + 2] = col[src * 3 + 2] * 0.8;
     uv[v * 2] = uv[src * 2];
     uv[v * 2 + 1] = uv[src * 2 + 1];
+    nor[v * 3] = nor[src * 3];
+    nor[v * 3 + 1] = nor[src * 3 + 1];
+    nor[v * 3 + 2] = nor[src * 3 + 2];
   }
   for (let k = 0; k < border.length; k++) {
     const a = border[k];
@@ -199,6 +206,7 @@ export function buildGroundGeometry(x0: number, z0: number, size: number, segs: 
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   geo.setIndex(index);
   geo.computeBoundingSphere();
   geo.computeBoundingBox();
@@ -225,10 +233,37 @@ export class TerrainStreamer {
       vertexColors: true,
       roughness: 0.9,
       metalness: 0.02,
-      flatShading: true,
       bumpMap: mats.bumpStone,
       bumpScale: 0.03,
     });
+    // Smooth, detailed ground: multi-scale world-space texture variation so the land never
+    // looks like flat paint up close, plus slope-aware darkening in creases.
+    this.material.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGWorld;\nvarying vec3 vGNormal;')
+        .replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvGWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvGNormal = normal;'
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGWorld;\nvarying vec3 vGNormal;')
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           {
+             vec2 wp = vGWorld.xz;
+             float a = texture2D(map, wp * 0.21).g;
+             float b = texture2D(map, wp * 0.047 + 0.31).g;
+             float c = texture2D(map, wp * 0.0091 + 0.73).g;
+             float detail = (a - 0.5) * 0.32 + (b - 0.5) * 0.42 + (c - 0.5) * 0.5;
+             diffuseColor.rgb *= (1.0 + detail) * 0.86;
+             // warmer, drier tint on slopes; lusher in hollows
+             float up = clamp(vGNormal.y, 0.0, 1.0);
+             diffuseColor.rgb = mix(diffuseColor.rgb * vec3(1.06, 0.98, 0.86), diffuseColor.rgb, smoothstep(0.72, 0.95, up));
+           }`
+        );
+    };
+    this.material.customProgramCacheKey = () => 'dawnbell-terrain-detail';
   }
 
   setSettings(s: StreamSettings): void {

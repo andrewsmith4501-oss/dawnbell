@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { loadModel, markRest, applyWrenModel } from './models';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   WATER_Y,
@@ -16,7 +17,8 @@ import {
 } from './math';
 import { REGIONS, toWorld, designRegion, regionToDesign, regionToWorld, regionScale, worldR, type RegionDef } from './layout';
 import { TerrainStreamer, STREAM_TIERS } from './terrainStream';
-import { FloraStreamer, FLORA_TIERS } from './floraStream';
+import { FloraStreamer, FLORA_TIERS, swapBoxFlora, floraGeometry } from './floraStream';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { PoiStreamer } from './poiStream';
 import { POIS } from './poiLayout';
 import { WATER_SHEET } from './world';
@@ -284,6 +286,8 @@ function detectSoftwareGl(): boolean {
 }
 
 export class DawnbellEngine {
+  /** Per-frame bone syncs for Blender-made skinned models */
+  readonly modelSyncs: (() => void)[] = [];
   private readonly mountEl: HTMLElement;
   private readonly onHudUpdate: (snap: HudSnapshot) => void;
 
@@ -845,6 +849,10 @@ export class DawnbellEngine {
     this.terrain = new TerrainStreamer(this.mats, STREAM_TIERS[tier]);
     this.scene.add(this.terrain.group);
     this.flora = new FloraStreamer(this.mats, FLORA_TIERS[tier], this.world.colliders, this.world.grassUniforms);
+    this.flora.onModels = (g) => {
+      swapBoxFlora(this.world.group, g, tier === 'high');
+      this.puffClouds(g);
+    };
     this.scene.add(this.flora.group);
     this.streamTier = tier;
     for (const f of PoiStreamer.footprints()) this.flora.addExclusion(f.x, f.z, f.r);
@@ -877,7 +885,17 @@ export class DawnbellEngine {
     }));
 
     this.hero = buildWrenHero(this.mats);
+    markRest(this.hero.root);
     this.scene.add(this.hero.root);
+    {
+      const hero = this.hero;
+      loadModel('wren')
+        .then((g) => {
+          const link = applyWrenModel(hero, g);
+          if (link) this.modelSyncs.push(() => link.sync());
+        })
+        .catch((e) => console.warn('Wren model failed to load; keeping the voxel Wren', e));
+    }
     this.scene.add(this.hero.contactShadow);
 
     this.pip = buildPipCompanion(this.mats);
@@ -885,6 +903,9 @@ export class DawnbellEngine {
 
     this.enemies = new EnemyManager(this.scene, this.mats);
     this.enemies.spawnAll();
+    loadModel('enemies')
+      .then((g) => this.enemies.useModels(g))
+      .catch((e) => console.warn('Enemy models failed to load; keeping voxel enemies', e));
     this.initSaga();
 
     this.resetPlayerToOverlook();
@@ -1672,6 +1693,29 @@ export class DawnbellEngine {
     }
   }
 
+  /** Turn the block clouds into soft rounded puffs made from the Blender foliage blob. */
+  private puffClouds(g: GLTF): void {
+    const src = floraGeometry(g, 'lowC', true);
+    if (!src) return;
+    const geo = src.clone();
+    geo.deleteAttribute('color');
+    geo.scale(1 / 2.9, 1 / 1.7, 1 / 2.9);
+    geo.computeBoundingSphere();
+    const top = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, emissive: 0xdfe9f6, emissiveIntensity: 0.38, transparent: true, opacity: 0.94, fog: true });
+    const under = new THREE.MeshStandardMaterial({ color: 0xd2deee, roughness: 1, emissive: 0xb8c8de, emissiveIntensity: 0.3, transparent: true, opacity: 0.92, fog: true });
+    for (const cg of this.world.cloudsGroup.children) {
+      cg.children.forEach((c, i) => {
+        const m = c as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.geometry = geo;
+        m.material = i === 0 ? under : top;
+        m.scale.multiplyScalar(1.25);
+        m.scale.y *= 1.6;
+        m.rotation.y = i * 1.3;
+      });
+    }
+  }
+
   private readonly tick = (): void => {
     if (!this.running) return;
     const now = performance.now();
@@ -1679,6 +1723,7 @@ export class DawnbellEngine {
     this.lastTime = now;
 
     this.stepFrame(realDt);
+    for (const f of this.modelSyncs) f();
     this.gfx.render(realDt);
 
     if (this.isSoftwareGl) {

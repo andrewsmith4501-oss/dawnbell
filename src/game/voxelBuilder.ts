@@ -354,6 +354,95 @@ export function createMaterialLibrary(maxAnisotropy: number): MaterialLibrary {
 // Shared unit box geometry for crisp zero-overhead voxel assemblies
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 
+/**
+ * Unit box with softly bevelled edges. The bevel is sized for a box that will be scaled to
+ * (w, h, d), so every edge ends up with the same small round-over in world units. Edge and
+ * corner strips carry blended normals, so 44 triangles read as smoothly rounded under light.
+ */
+const bevelCache = new Map<string, THREE.BufferGeometry>();
+export function bevelBoxGeometry(w: number, h: number, d: number): THREE.BufferGeometry {
+  const r = Math.min(0.045, Math.min(w, h, d) * 0.16);
+  if (r < 0.006) return UNIT_BOX;
+  const q = (v: number) => Math.round(v * 50);
+  const key = `${q(w)},${q(h)},${q(d)}`;
+  let g = bevelCache.get(key);
+  if (g) return g;
+  const ix = r / w, iy = r / h, iz = r / d;
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  const S = 1 / Math.SQRT2;
+  // a point on the bevelled box surface: sign per axis, and which axes are "on the face"
+  const P = (sx: number, sy: number, sz: number, fx: boolean, fy: boolean, fz: boolean) =>
+    [sx * (0.5 - (fx ? 0 : ix)), sy * (0.5 - (fy ? 0 : iy)), sz * (0.5 - (fz ? 0 : iz))];
+  const quad = (a: number[], b: number[], c: number[], e: number[], na: number[], nb: number[], nc: number[], ne: number[]) => {
+    const base = pos.length / 3;
+    for (const [p, n] of [[a, na], [b, nb], [c, nc], [e, ne]]) {
+      pos.push(p[0], p[1], p[2]);
+      nrm.push(n[0], n[1], n[2]);
+      // simple planar UV from the dominant normal axis
+      const ax = Math.abs(n[0]) > Math.abs(n[1]) ? (Math.abs(n[0]) > Math.abs(n[2]) ? 0 : 2) : Math.abs(n[1]) > Math.abs(n[2]) ? 1 : 2;
+      if (ax === 0) uvs.push(p[2] + 0.5, p[1] + 0.5);
+      else if (ax === 1) uvs.push(p[0] + 0.5, p[2] + 0.5);
+      else uvs.push(p[0] + 0.5, p[1] + 0.5);
+    }
+    // orient by the average normal
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    const avg = [na[0] + nb[0] + nc[0], na[1] + nb[1] + nc[1], na[2] + nb[2] + nc[2]];
+    if (cx * avg[0] + cy * avg[1] + cz * avg[2] >= 0) idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    else idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+  };
+  const tri = (a: number[], b: number[], c: number[], na: number[], nb: number[], nc: number[]) => {
+    const base = pos.length / 3;
+    for (const [p, n] of [[a, na], [b, nb], [c, nc]]) {
+      pos.push(p[0], p[1], p[2]);
+      nrm.push(n[0], n[1], n[2]);
+      uvs.push(p[0] + 0.5, p[1] + 0.5);
+    }
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    const avg = [na[0] + nb[0] + nc[0], na[1] + nb[1] + nc[1], na[2] + nb[2] + nc[2]];
+    if (cx * avg[0] + cy * avg[1] + cz * avg[2] >= 0) idx.push(base, base + 1, base + 2);
+    else idx.push(base, base + 2, base + 1);
+  };
+  const N = (x: number, y: number, z: number) => [x, y, z];
+  // 6 faces
+  for (const s of [-1, 1]) {
+    const nx = N(s, 0, 0), ny = N(0, s, 0), nz = N(0, 0, s);
+    quad(P(s, -1, -1, true, false, false), P(s, 1, -1, true, false, false), P(s, 1, 1, true, false, false), P(s, -1, 1, true, false, false), nx, nx, nx, nx);
+    quad(P(-1, s, -1, false, true, false), P(1, s, -1, false, true, false), P(1, s, 1, false, true, false), P(-1, s, 1, false, true, false), ny, ny, ny, ny);
+    quad(P(-1, -1, s, false, false, true), P(1, -1, s, false, false, true), P(1, 1, s, false, false, true), P(-1, 1, s, false, false, true), nz, nz, nz, nz);
+  }
+  // 12 edges (each joins two faces)
+  for (const a of [-1, 1])
+    for (const b of [-1, 1]) {
+      // along x: faces y=a, z=b
+      quad(P(-1, a, b, false, true, false), P(1, a, b, false, true, false), P(1, a, b, false, false, true), P(-1, a, b, false, false, true), N(0, a, 0), N(0, a, 0), N(0, 0, b), N(0, 0, b));
+      // along y: faces x=a, z=b
+      quad(P(a, -1, b, true, false, false), P(a, 1, b, true, false, false), P(a, 1, b, false, false, true), P(a, -1, b, false, false, true), N(a, 0, 0), N(a, 0, 0), N(0, 0, b), N(0, 0, b));
+      // along z: faces x=a, y=b
+      quad(P(a, b, -1, true, false, false), P(a, b, 1, true, false, false), P(a, b, 1, false, true, false), P(a, b, -1, false, true, false), N(a, 0, 0), N(a, 0, 0), N(0, b, 0), N(0, b, 0));
+    }
+  // 8 corners
+  for (const a of [-1, 1])
+    for (const b of [-1, 1])
+      for (const c of [-1, 1]) tri(P(a, b, c, true, false, false), P(a, b, c, false, true, false), P(a, b, c, false, false, true), N(a, 0, 0), N(0, b, 0), N(0, 0, c));
+  void S;
+  g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeBoundingSphere();
+  g.computeBoundingBox();
+  bevelCache.set(key, g);
+  return g;
+}
+
 export function addVoxelBox(
   parent: THREE.Object3D,
   w: number,
@@ -366,7 +455,7 @@ export function addVoxelBox(
   castShadow = true,
   receiveShadow = true
 ): THREE.Mesh {
-  const m = new THREE.Mesh(UNIT_BOX, mat);
+  const m = new THREE.Mesh(bevelBoxGeometry(w, h, d), mat);
   m.scale.set(w, h, d);
   m.position.set(x, y, z);
   m.castShadow = castShadow;

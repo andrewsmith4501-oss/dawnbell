@@ -1022,7 +1022,8 @@ function buildInstancedFlora(
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         float tip = step(0.05, position.y);
+         float tip = clamp((position.y + 0.21) / 0.42, 0.0, 1.0);
+         tip *= tip;
          #ifdef USE_INSTANCING
            vec3 instPos = instanceMatrix[3].xyz;
            float sway = sin(uTime * 2.4 + instPos.x * 0.38 + instPos.z * 0.32) * 0.14 * tip;
