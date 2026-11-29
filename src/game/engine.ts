@@ -4986,6 +4986,12 @@ export class DawnbellEngine {
 
     // Reset center-of-mass body pivot unless mid-somersault
     H.body.position.set(0, 0, 0);
+    // Clear the legs each frame: poses below mostly set only the swing (x), so a pose that
+    // splays the legs sideways (riding) must not leave them spread once Wren is back on foot
+    H.legL.rotation.set(0, 0, 0);
+    H.legR.rotation.set(0, 0, 0);
+    H.shinL.rotation.set(0, 0, 0);
+    H.shinR.rotation.set(0, 0, 0);
 
     if (this.dodgeTimer > 0) {
       // Crisp 360-degree Forward Combat Roll, Backflip, or Side-Hop pivoting around center of mass!
