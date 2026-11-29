@@ -21,13 +21,16 @@ export interface RegionDef {
   /** Where the centre sits in the real world */
   wx: number;
   wz: number;
+  /** Spread: how much further apart things stand in the real world than on the design map
+   * (buildings keep their size, only the gaps between them grow). Default 1. */
+  s?: number;
 }
 
 export const REGIONS: RegionDef[] = [
   // The old starting valley, split into its landmarks so each has room around it
   { id: 'spire', name: 'The Whisperwood', cx: 0, cz: 2, r: 21, wx: 0, wz: 0 },
   { id: 'overlook', name: 'Awakening Overlook', cx: 0, cz: 45, r: 26, wx: -30, wz: 270 },
-  { id: 'brackenford', name: 'Brackenford', cx: 36, cz: 26, r: 36, wx: 520, wz: 330 },
+  { id: 'brackenford', name: 'Brackenford', cx: 36, cz: 26, r: 36, wx: 520, wz: 330, s: 1.8 },
   { id: 'windcrest', name: 'Windcrest Bluff', cx: -42, cz: -27, r: 27, wx: -420, wz: -170 },
   { id: 'ember', name: 'Emberstone Canyon', cx: 47, cz: -13, r: 23, wx: 400, wz: -230 },
   { id: 'lake', name: 'Azure Mirror Lake', cx: 2, cz: -54, r: 30, wx: -20, wz: -430 },
@@ -87,15 +90,32 @@ export function designInsideRegion(x: number, z: number, frac = 1): boolean {
   return Math.hypot(x - r.cx, z - r.cz) <= r.r * frac;
 }
 
-export function regionOffset(r: RegionDef): { dx: number; dz: number } {
-  return { dx: r.wx - r.cx, dz: r.wz - r.cz };
+/** How much a region is spread out in the real world (1 = not at all). */
+export function regionScale(r: RegionDef): number {
+  return r.s ?? 1;
+}
+
+/** A region's radius in the real world. */
+export function worldR(r: RegionDef): number {
+  return r.r * (r.s ?? 1);
+}
+
+/** Design point -> real world, for a known region. */
+export function regionToWorld(r: RegionDef, x: number, z: number): { x: number; z: number } {
+  const s = r.s ?? 1;
+  return { x: r.wx + (x - r.cx) * s, z: r.wz + (z - r.cz) * s };
+}
+
+/** Real world -> design point, for a known region. */
+export function regionToDesign(r: RegionDef, x: number, z: number): { x: number; z: number } {
+  const s = r.s ?? 1;
+  return { x: r.cx + (x - r.wx) / s, z: r.cz + (z - r.wz) / s };
 }
 
 /** Move a design-map point to the real world. Pocket rooms are unchanged. */
 export function toWorld(x: number, z: number): { x: number; z: number } {
   if (x > POCKET_X) return { x, z };
-  const r = designRegion(x, z);
-  return { x: x + r.wx - r.cx, z: z + r.wz - r.cz };
+  return regionToWorld(designRegion(x, z), x, z);
 }
 
 /** The region whose real-world area contains this point (within REGION_EDGE), or null. */
@@ -104,7 +124,7 @@ export function worldRegion(x: number, z: number): RegionDef | null {
     const r = REGIONS[i];
     const dx = x - r.wx;
     const dz = z - r.wz;
-    const lim = r.r * REGION_EDGE;
+    const lim = worldR(r) * REGION_EDGE;
     if (dx * dx + dz * dz < lim * lim) return r;
   }
   return null;
@@ -112,7 +132,7 @@ export function worldRegion(x: number, z: number): RegionDef | null {
 
 /** How much of the design land shows at this real-world point (1 inside the core, 0 outside). */
 export function regionWeight(r: RegionDef, x: number, z: number): number {
-  const d = Math.hypot(x - r.wx, z - r.wz) / r.r;
+  const d = Math.hypot(x - r.wx, z - r.wz) / worldR(r);
   if (d <= REGION_CORE) return 1;
   if (d >= REGION_EDGE) return 0;
   const t = (d - REGION_CORE) / (REGION_EDGE - REGION_CORE);
@@ -124,5 +144,6 @@ export function toDesign(x: number, z: number): { x: number; z: number; region: 
   if (x > POCKET_X) return { x, z, region: REGIONS[0] };
   const r = worldRegion(x, z);
   if (!r) return null;
-  return { x: x - (r.wx - r.cx), z: z - (r.wz - r.cz), region: r };
+  const d = regionToDesign(r, x, z);
+  return { x: d.x, z: d.z, region: r };
 }

@@ -1,7 +1,7 @@
 // Places in the wide world between the hand-built regions: hamlets along the long roads, farms
 // on the edges of the towns, old ruins, and monster camps. The layout is fixed (the same every
 // game) and is worked out once at start-up.
-import { REGIONS, REGION_BY_ID } from './layout';
+import { REGIONS, REGION_BY_ID, worldR } from './layout';
 import { BIOME_SEEDS, WATER_Y, WORLD_ROADS, addLaneSegments, hash2, landAt, regionPadHeight, setFlatPads, setTownZones, worldRoadDistance, type LandKind } from './math';
 
 export type PoiKind = 'hamlet' | 'farm' | 'ruin' | 'camp' | 'street' | 'district' | 'wayside';
@@ -61,7 +61,7 @@ function nameFor(seed: number): string {
 
 /** True if a spot is well clear of every hand-built region and its apron. */
 function clearOfRegions(x: number, z: number, extra: number): boolean {
-  for (const r of REGIONS) if (Math.hypot(x - r.wx, z - r.wz) < r.r * 1.32 + extra) return false;
+  for (const r of REGIONS) if (Math.hypot(x - r.wx, z - r.wz) < worldR(r) * 1.32 + extra) return false;
   for (const d of DISTRICT_ZONES) if (Math.hypot(x - d.x, z - d.z) < d.r1 + extra * 0.6) return false;
   return true;
 }
@@ -113,7 +113,7 @@ function layoutDistricts(): void {
   const CELL = 18;
   for (const D of DISTRICTS) {
     const T = REGION_BY_ID[D.id];
-    const R0 = T.r * 1.32 + 4;
+    const R0 = worldR(T) * 1.32 + 4;
     const R1 = R0 + D.depth;
     const padH = regionPadHeight(D.id);
     DISTRICT_ZONES.push({ id: D.id, x: T.wx, z: T.wz, r0: R0, r1: R1 });
@@ -126,7 +126,7 @@ function layoutDistricts(): void {
     const candidates: Array<[number, number]> = [];
     for (const road of WORLD_ROADS) {
       for (const pts of [road, [...road].reverse()]) {
-        if (Math.hypot(pts[0][0] - T.wx, pts[0][1] - T.wz) > T.r * 1.2) continue;
+        if (Math.hypot(pts[0][0] - T.wx, pts[0][1] - T.wz) > worldR(T) * 1.2) continue;
         for (const want of [R0 + 30, R0 + 50, R0 + 72]) {
           const hit = pts.find(([px, pz]) => Math.hypot(px - T.wx, pz - T.wz) >= want);
           if (!hit) continue;
@@ -152,7 +152,7 @@ function layoutDistricts(): void {
     const okSpot = (x: number, z: number, d: number): boolean => {
       const edge = R1 * (0.86 + 0.14 * Math.sin(Math.atan2(z - T.wz, x - T.wx) * 3 + T.wx) + 0.08 * Math.sin(Math.atan2(z - T.wz, x - T.wx) * 7));
       if (d < R0 || d > edge) return false;
-      for (const o of REGIONS) if (o !== T && Math.hypot(x - o.wx, z - o.wz) < o.r * 1.32 + 30) return false;
+      for (const o of REGIONS) if (o !== T && Math.hypot(x - o.wx, z - o.wz) < worldR(o) * 1.32 + 30) return false;
       const c = landAt(x, z);
       if (c.ocean || c.h < WATER_Y + 1.4 || Math.abs(c.h - padH) > 7) return false;
       return true;
@@ -313,14 +313,14 @@ function layout(): void {
     for (const fromEnd of [false, true]) {
       const pts = fromEnd ? [...road].reverse() : road;
       const [sx, sz] = pts[0];
-      const town = REGIONS.find((g) => Math.hypot(sx - g.wx, sz - g.wz) < g.r * 1.2);
+      const town = REGIONS.find((g) => Math.hypot(sx - g.wx, sz - g.wz) < worldR(g) * 1.2);
       if (!town || !TOWN_STREETS[town.id]) continue;
       const houses: NonNullable<Poi['houses']> = [];
       const lamps: NonNullable<Poi['lamps']> = [];
       // Walk along the road from the town's edge
       const cum: number[] = [0];
       for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-      const startS = Math.max(20, town.r * 1.32 - Math.hypot(sx - town.wx, sz - town.wz) + 22);
+      const startS = Math.max(20, worldR(town) * 1.32 - Math.hypot(sx - town.wx, sz - town.wz) + 22);
       for (let k = 0; k < TOWN_STREETS[town.id]; k++) {
         const s = startS + k * 21;
         let i = 1;
@@ -364,13 +364,13 @@ function layout(): void {
     for (let k = 0; k < 24 && placed < (id === 'brackenford' || id === 'highcrown' ? 5 : 3); k++) {
       const a = hash2(k, r.wx | 0) * Math.PI * 2;
       const zone = DISTRICT_ZONES.find((z) => z.id === id);
-      const dist = (zone ? zone.r1 + 30 : r.r * 1.32 + 55) + hash2(k, 77) * 90;
+      const dist = (zone ? zone.r1 + 30 : worldR(r) * 1.32 + 55) + hash2(k, 77) * 90;
       const x = r.wx + Math.cos(a) * dist;
       const z = r.wz + Math.sin(a) * dist;
       if (worldRoadDistance(x, z) < 26) continue;
       if (!farFromPois(x, z, 90)) continue;
       let ok = true;
-      for (const o of REGIONS) if (o !== r && Math.hypot(x - o.wx, z - o.wz) < o.r * 1.32 + 40) ok = false;
+      for (const o of REGIONS) if (o !== r && Math.hypot(x - o.wx, z - o.wz) < worldR(o) * 1.32 + 40) ok = false;
       if (!ok) continue;
       const f = flatEnough(x, z, 18);
       if (!f.ok) continue;

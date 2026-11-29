@@ -63,7 +63,7 @@ import {
 import type { SolidCollider } from './collision';
 import { CollisionProxyRegistry } from './collisionProxies';
 import { relocateNode, relocateRecord, relocateColliders, type RelocateReport } from './relocate';
-import { designInsideRegion } from './layout';
+import { designInsideRegion, designRegion, regionScale } from './layout';
 import type { ChimeBellColor, PuzzleId } from './puzzles';
 
 export type { SolidCollider };
@@ -580,6 +580,9 @@ function buildVillageFencesAndCobbles(
     r1.rotation.y = angle;
     const r2 = addVoxelBox(g, 0.1, 0.12, len, woodL, mx, my + 0.36, mz);
     r2.rotation.y = angle;
+    // Rails grow with their run when the town is spread out (see relocate.ts)
+    r1.userData.stretchZ = true;
+    r2.userData.stretchZ = true;
 
     // Simplified oriented collision proxy for wooden fence run so actors never clip through rails
     colliders.push({
@@ -2669,6 +2672,9 @@ export function buildOpenWorld(mats: MaterialLibrary): WorldData {
   const lumBridge = buildStoneBridge(mats);
   lumBridge.position.set(lumBridgeX, lumBridgeY, 36);
   lumBridge.rotation.y = 0.22;
+  // Brackenford is spread out in the real world, and the river with it, so the bridge is longer
+  const lumSpread = regionScale(designRegion(lumBridgeX, 36));
+  lumBridge.scale.x = lumSpread;
   group.add(lumBridge);
   colliders.push({
     id: 'river_lum_bridge_deck',
@@ -2677,7 +2683,7 @@ export function buildOpenWorld(mats: MaterialLibrary): WorldData {
     z: 36,
     minY: lumBridgeY - 0.6,
     maxY: lumBridgeY + 0.72,
-    halfX: 4.8,
+    halfX: 4.8 * lumSpread,
     halfZ: 2.2,
     rotY: 0.22,
     stepUp: true,

@@ -14,7 +14,7 @@ import {
   inPocket,
   POCKET_X,
 } from './math';
-import { REGIONS, toWorld, designRegion, type RegionDef } from './layout';
+import { REGIONS, toWorld, designRegion, regionToDesign, regionToWorld, regionScale, worldR, type RegionDef } from './layout';
 import { TerrainStreamer, STREAM_TIERS } from './terrainStream';
 import { FloraStreamer, FLORA_TIERS } from './floraStream';
 import { PoiStreamer } from './poiStream';
@@ -339,7 +339,7 @@ export class DawnbellEngine {
   /** Saga content is written in design-map coordinates: these groups carry it to the real world. */
   private sagaRegionGroups = new Map<string, THREE.Group>();
   private sagaDesignColliders: SolidCollider[] = [];
-  private sagaColliderMirrors = new Map<SolidCollider, { m: SolidCollider; dx: number; dz: number }>();
+  private sagaColliderMirrors = new Map<SolidCollider, { m: SolidCollider; r: RegionDef | null }>();
   private lastDryPos = { x: 0, z: 46 };
   private roadTipShown = false;
   /** Hamlets the player has walked into (warp points) */
@@ -1013,7 +1013,7 @@ export class DawnbellEngine {
   private playerDesignPos(): { x: number; z: number } {
     if (this.px > POCKET_X) return { x: this.px, z: this.pz };
     for (const r of REGIONS) {
-      if (Math.hypot(this.px - r.wx, this.pz - r.wz) <= r.r) return { x: this.px - r.wx + r.cx, z: this.pz - r.wz + r.cz };
+      if (Math.hypot(this.px - r.wx, this.pz - r.wz) <= worldR(r)) return regionToDesign(r, this.px, this.pz);
     }
     return { x: -1e6, z: -1e6 };
   }
@@ -1024,7 +1024,13 @@ export class DawnbellEngine {
     if (!g) {
       g = new THREE.Group();
       g.name = 'saga-' + id;
-      if (r) g.position.set(r.wx - r.cx, 0, r.wz - r.cz);
+      if (r) {
+        // The group maps design positions to the world; a spread-out region also scales the
+        // gaps (each child is scaled back so its own size is unchanged, see syncSagaToWorld)
+        const k = regionScale(r);
+        g.position.set(r.wx - r.cx * k, 0, r.wz - r.cz * k);
+        g.scale.set(k, 1, k);
+      }
       this.scene.add(g);
       this.sagaRegionGroups.set(id, g);
     }
@@ -1045,7 +1051,22 @@ export class DawnbellEngine {
           z = (box.min.z + box.max.z) * 0.5;
         }
       }
-      this.sagaGroupFor(x > POCKET_X ? null : designRegion(x, z)).add(o);
+      const reg = x > POCKET_X ? null : designRegion(x, z);
+      const k = reg ? regionScale(reg) : 1;
+      if (k !== 1) {
+        // Containers built at the origin are re-centred so they spread as one piece
+        if (Math.abs(o.position.x) < 1e-6 && Math.abs(o.position.z) < 1e-6 && o.children.length > 0) {
+          for (const c of o.children) {
+            c.position.x -= x;
+            c.position.z -= z;
+          }
+          o.position.x = x;
+          o.position.z = z;
+        }
+        o.scale.x /= k;
+        o.scale.z /= k;
+      }
+      this.sagaGroupFor(reg).add(o);
     }
     const D = this.sagaDesignColliders;
     for (let i = 0; i < D.length; i++) {
@@ -1053,13 +1074,19 @@ export class DawnbellEngine {
       let e = this.sagaColliderMirrors.get(d);
       if (!e) {
         const r = d.x > POCKET_X ? null : designRegion(d.x, d.z);
-        e = { m: { ...d }, dx: r ? r.wx - r.cx : 0, dz: r ? r.wz - r.cz : 0 };
+        e = { m: { ...d }, r };
         this.sagaColliderMirrors.set(d, e);
         this.world.colliders.push(e.m);
       }
       const m = e.m;
-      m.x = d.x + e.dx;
-      m.z = d.z + e.dz;
+      if (e.r) {
+        const w = regionToWorld(e.r, d.x, d.z);
+        m.x = w.x;
+        m.z = w.z;
+      } else {
+        m.x = d.x;
+        m.z = d.z;
+      }
       m.minY = d.minY;
       m.maxY = d.maxY;
       m.halfX = d.halfX;

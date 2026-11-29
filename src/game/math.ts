@@ -22,7 +22,7 @@ export interface Landmark {
   fastTravel?: boolean;
 }
 
-import { POCKET_X, REGIONS, REGION_BY_ID, toWorld, worldRegion, regionWeight, type RegionDef } from './layout';
+import { POCKET_X, REGIONS, REGION_BY_ID, designRegion, toWorld, worldRegion, regionWeight as rawRegionWeight, regionToDesign, regionToWorld, worldR, type RegionDef } from './layout';
 export { POCKET_X };
 
 /** The old design map's radius (region content is authored inside it). */
@@ -674,11 +674,14 @@ const ROAD_ROUTES: Array<{ a: RoadEnd; b: RoadEnd; via?: Array<[number, number]>
 /** Where a road meets a region: its gate point, or the edge of the region facing `toward`. */
 function roadEnd(e: RoadEnd, toward: [number, number]): [number, number] {
   const r = REGION_BY_ID[e[0]];
-  if (e.length === 3) return [e[1] + r.wx - r.cx, e[2] + r.wz - r.cz];
+  if (e.length === 3) {
+    const w = regionToWorld(r, e[1], e[2]);
+    return [w.x, w.z];
+  }
   const dx = toward[0] - r.wx;
   const dz = toward[1] - r.wz;
   const len = Math.hypot(dx, dz) || 1;
-  return [r.wx + (dx / len) * r.r * 0.82, r.wz + (dz / len) * r.r * 0.82];
+  return [r.wx + (dx / len) * worldR(r) * 0.82, r.wz + (dz / len) * worldR(r) * 0.82];
 }
 
 export const WORLD_ROADS: Array<Array<[number, number]>> = [];
@@ -900,7 +903,7 @@ function sampleLand(x: number, z: number, out: LandSample): LandSample {
     const rg = REGIONS[i];
     const dx = x - rg.wx;
     const dz = z - rg.wz;
-    const inner = rg.r * 1.02;
+    const inner = worldR(rg) * 1.02;
     const outer = inner + REGION_APRON;
     if (Math.abs(dx) > outer || Math.abs(dz) > outer) continue;
     const d = Math.sqrt(dx * dx + dz * dz);
@@ -953,15 +956,36 @@ export function landAt(x: number, z: number): LandSample {
 // ---- Combined world queries -------------------------------------------------------------------
 
 /** Ground height anywhere in the real world (regions, wide world, or pocket rooms). */
+/**
+ * How much of a region's design land shows at a world point. Besides fading out at the region's
+ * edge, it fades where the design map belongs to a neighbouring region, so one region never
+ * shows a neighbour's hills, plaza or lake around its rim.
+ */
+function regionWeight(reg: RegionDef, x: number, z: number): number {
+  const w = rawRegionWeight(reg, x, z);
+  if (w <= 0) return 0;
+  const d = regionToDesign(reg, x, z);
+  if (designRegion(d.x, d.z) === reg) return w;
+  const self = Math.hypot(d.x - reg.cx, d.z - reg.cz) / reg.r;
+  let best = Infinity;
+  for (let i = 0; i < REGIONS.length; i++) {
+    const o = REGIONS[i];
+    if (o === reg) continue;
+    const n = Math.hypot(d.x - o.cx, d.z - o.cz) / o.r;
+    if (n < best) best = n;
+  }
+  return w * smoothstep(-0.3, 0, best - self);
+}
+
 export function getTerrainHeight(x: number, z: number): number {
   if (x > POCKET_X) return pocketFloorFn ? pocketFloorFn(x, z) : 0;
   const reg = worldRegion(x, z);
   if (reg) {
     const w = regionWeight(reg, x, z);
-    if (w >= 1) return designTerrainHeight(x - reg.wx + reg.cx, z - reg.wz + reg.cz);
+    if (w >= 1) return designTerrainHeight(...dxz(reg, x, z));
     const base = sampleLand(x, z, _ls).h;
     if (w <= 0) return base;
-    return lerp(base, designTerrainHeight(x - reg.wx + reg.cx, z - reg.wz + reg.cz), w);
+    return lerp(base, designTerrainHeight(...dxz(reg, x, z)), w);
   }
   return sampleLand(x, z, _ls).h;
 }
@@ -1003,7 +1027,7 @@ export function landBiome(s: LandSample): BiomeId {
 export function getBiomeAt(x: number, z: number): BiomeId {
   if (x > POCKET_X) return 'village';
   const reg = worldRegion(x, z);
-  if (reg && regionWeight(reg, x, z) > 0.5) return designBiomeAt(x - reg.wx + reg.cx, z - reg.wz + reg.cz);
+  if (reg && regionWeight(reg, x, z) > 0.5) return designBiomeAt(...dxz(reg, x, z));
   const s = sampleLand(x, z, _ls);
   if (reg) s.h = getTerrainHeight(x, z);
   return landBiome(s);
@@ -1015,7 +1039,7 @@ export function getRoadFactor(x: number, z: number): number {
   const wr = worldRoadFactor(x, z);
   if (reg) {
     const w = regionWeight(reg, x, z);
-    if (w > 0) return Math.max(designRoadFactor(x - reg.wx + reg.cx, z - reg.wz + reg.cz) * w, wr * (1 - w));
+    if (w > 0) return Math.max(designRoadFactor(...dxz(reg, x, z)) * w, wr * (1 - w));
   }
   return wr;
 }
@@ -1033,6 +1057,11 @@ export function setTownZones(zones: Array<{ x: number; z: number; r: number; nam
   TOWN_ZONES.push(...zones);
 }
 
+function dxz(reg: RegionDef, x: number, z: number): [number, number] {
+  const d = regionToDesign(reg, x, z);
+  return [d.x, d.z];
+}
+
 export function getRegionName(x: number, z: number): string {
   if (x > POCKET_X) return pocketNameFn ? pocketNameFn(x, z) : 'Indoors';
   for (let i = 0; i < LANDMARKS.length; i++) {
@@ -1040,7 +1069,15 @@ export function getRegionName(x: number, z: number): string {
     if (Math.hypot(x - lm.x, z - lm.z) <= lm.radius + 4) return lm.name;
   }
   const reg = worldRegion(x, z);
-  if (reg && regionWeight(reg, x, z) > 0.5) return designRegionName(x - reg.wx + reg.cx, z - reg.wz + reg.cz);
+  if (reg && regionWeight(reg, x, z) > 0.5) {
+    const n = designRegionName(...dxz(reg, x, z));
+    if (reg.id === 'brackenford') {
+      // The town's river and fields, not the sea or the Spire next door on the design map
+      if (n === 'Southern Sea Coast' || n === 'Azure Mirror Lake') return 'River Bracken';
+      if (n !== 'Brackenford Keep') return 'Brackenford';
+    }
+    return n;
+  }
   for (const t of TOWN_ZONES) if (Math.hypot(x - t.x, z - t.z) < t.r) return t.name;
   const s = sampleLand(x, z, _ls);
   if (s.ocean) return 'The Open Sea';
@@ -1076,8 +1113,9 @@ export function sampleWorldPoint(x: number, z: number, out: WorldPoint): WorldPo
   let land: LandSample | null = null;
   if (w < 1) land = sampleLand(x, z, _ls);
   if (reg && w > 0) {
-    const dx = x - reg.wx + reg.cx;
-    const dz = z - reg.wz + reg.cz;
+    const dd = regionToDesign(reg, x, z);
+    const dx = dd.x;
+    const dz = dd.z;
     const dh = designTerrainHeight(dx, dz);
     out.h = land ? lerp(land.h, dh, w) : dh;
     out.dx = dx;
