@@ -1,15 +1,31 @@
+import { Conductor } from './music/conductor';
+import type { CueId } from './music/score';
+
+export type { CueId };
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private noiseBuf: AudioBuffer | null = null;
   private muted = false;
-  private musicTimer = 2.5;
-  private noteIndex = 0;
-
-  // Gentle D-major / pentatonic exploration motifs (Hz)
-  private readonly motif = [
-    587.33, 659.25, 739.99, 880.0, 1174.66, 987.77, 880.0, 739.99,
-    587.33, 440.0, 493.88, 587.33, 739.99, 659.25,
-  ];
+  private music: Conductor | null = null;
+  private musicCue: CueId | null = null;
+  private musicIntensity = 0;
+  private musicVolume = (() => {
+    try {
+      const v = parseFloat(localStorage.getItem('dawnbell-music') ?? '');
+      return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.62;
+    } catch {
+      return 0.62;
+    }
+  })();
+  /** ?music=<cue> pins a cue for testing */
+  private readonly musicPin: CueId | null = (() => {
+    try {
+      return (new URLSearchParams(location.search).get('music') as CueId | null) ?? null;
+    } catch {
+      return null;
+    }
+  })();
 
   unlock(): void {
     if (this.muted) return;
@@ -25,10 +41,41 @@ export class SoundEngine {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    if (!this.music) {
+      try {
+        const nav = navigator as Navigator & { deviceMemory?: number };
+        const lite = (nav.hardwareConcurrency ?? 8) <= 4 || (nav.deviceMemory ?? 8) <= 3;
+        this.music = new Conductor(this.ctx, this.ctx.destination, { lite });
+        this.music.setVolume(this.muted ? 0 : this.musicVolume);
+      } catch {
+        this.music = null;
+      }
+    }
+  }
+
+  /** What the score should be doing: which cue, and how fierce a fight is (0..1) */
+  setMusic(cue: CueId | null, intensity = 0): void {
+    this.musicCue = cue;
+    this.musicIntensity = intensity;
+  }
+
+  /** The cue that is actually playing now (for tests) */
+  get musicPlaying(): CueId | null {
+    return this.music?.playing ?? null;
+  }
+
+  setMusicVolume(v: number): void {
+    this.musicVolume = Math.max(0, Math.min(1, v));
+    this.music?.setVolume(this.muted ? 0 : this.musicVolume);
+  }
+
+  getMusicVolume(): number {
+    return this.musicVolume;
   }
 
   setMuted(m: boolean): void {
     this.muted = m;
+    this.music?.setVolume(m ? 0 : this.musicVolume);
   }
 
   isMuted(): boolean {
@@ -36,7 +83,7 @@ export class SoundEngine {
   }
 
   toggleMute(): boolean {
-    this.muted = !this.muted;
+    this.setMuted(!this.muted);
     return this.muted;
   }
 
@@ -132,23 +179,11 @@ export class SoundEngine {
     this.tone(48, 1.2, 'sine', 0.08 * (1 - d * 0.5), 30);
   }
 
-  tickAmbience(dt: number, inCombat: boolean): void {
-    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
-    this.musicTimer -= dt;
-    if (this.musicTimer <= 0) {
-      const f = this.motif[this.noteIndex % this.motif.length];
-      this.noteIndex++;
-      if (inCombat) {
-        // Subtle tense plucked cello pulse
-        this.tone(f * 0.25, 0.35, 'sawtooth', 0.025, f * 0.245);
-        this.musicTimer = 0.65;
-      } else {
-        // Sparse BotW piano / chime shimmer
-        this.tone(f, 1.4, 'sine', 0.032, f * 0.998);
-        this.tone(f * 2, 0.7, 'triangle', 0.012, f * 2);
-        this.musicTimer = 1.6 + Math.random() * 2.2;
-      }
-    }
+  /** Drives the orchestral score; call every frame. */
+  tickAmbience(dt: number, _inCombat?: boolean): void {
+    if (!this.music || !this.ctx || this.ctx.state !== 'running' || this.muted || this.musicVolume === 0) return;
+    this.music.setState(this.musicPin ?? this.musicCue, this.musicPin === 'combat' || this.musicPin === 'boss' ? 0.7 : this.musicIntensity);
+    this.music.tick(dt);
   }
 
   playStep(onStone: boolean): void {

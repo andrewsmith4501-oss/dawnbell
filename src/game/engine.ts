@@ -4,7 +4,8 @@ import { createGear, loadGear, equippedWeapon, wearWeapon, addWeapon, dropWeapon
 import { GearWorld } from './gearWorld';
 import { Hearthstag, SEAT_Y } from './mount';
 import { Weather, PrecipFx, precipFor, temperatureAt, type Precip, type WeatherKind } from './weather';
-import { sampleWorldPoint as sampleWP, setGroundGrid, type WorldPoint } from './math';
+import { sampleWorldPoint as sampleWP, setGroundGrid, isTownAt, regionIdAt, type WorldPoint } from './math';
+import type { CueId } from './audio';
 import { Satchel } from '../ui/satchel';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
@@ -360,6 +361,7 @@ export class DawnbellEngine {
   private tempHurtTimer = 0;
   private tempWarned = 0;
   private biomeTimer = 0;
+  private musicTimer = 0;
   private hereBiome = 'meadow';
   private hereH = 0;
   private hereRegion = 0;
@@ -1663,6 +1665,26 @@ export class DawnbellEngine {
     return this.gfx.label();
   }
 
+  /** Music volume steps: Full, Medium, Low, Off (saved) */
+  cycleMusic(): string {
+    const steps = [0.62, 0.4, 0.2, 0];
+    const cur = this.audio.getMusicVolume();
+    const i = steps.findIndex((v) => Math.abs(v - cur) < 0.01);
+    const next = steps[(i + 1) % steps.length];
+    this.audio.setMusicVolume(next);
+    try {
+      localStorage.setItem('dawnbell-music', String(next));
+    } catch {
+      /* private mode */
+    }
+    return this.musicLabel();
+  }
+
+  musicLabel(): string {
+    const v = this.audio.getMusicVolume();
+    return 'Music: ' + (v >= 0.6 ? 'Full' : v >= 0.35 ? 'Medium' : v > 0 ? 'Low' : 'Off');
+  }
+
   cycleTimeOfDay(): void {
     this.timeOfDay = nextTimeOfDay(this.timeOfDay);
     const label =
@@ -1853,6 +1875,8 @@ export class DawnbellEngine {
   };
 
   private stepFrame(realDt: number): void {
+    // The score keeps playing through menus, dialogue and the map
+    this.audio.tickAmbience(realDt);
     const inp = this.input.poll(realDt);
     this.lastActiveDevice = inp.activeDevice;
     this.lastGamepadConnected = inp.gamepadConnected;
@@ -1937,6 +1961,7 @@ export class DawnbellEngine {
     }
 
     if (this.gameState === 'title') {
+      this.audio.setMusic('meadow', 0);
       this.updateTitleCamera(realDt);
       this.updateHeroVisuals(realDt, 0);
       this.updatePip(realDt);
@@ -2053,7 +2078,7 @@ export class DawnbellEngine {
     };
     this.lastEnemyCb = enemyCallbacks;
 
-    const { anyAggro, imminentThreat } = this.enemies.update(
+    const { aggroCount, imminentThreat } = this.enemies.update(
       simDt,
       realDt,
       this.px,
@@ -2062,7 +2087,12 @@ export class DawnbellEngine {
       enemyCallbacks,
       this.world.colliders
     );
-    this.audio.tickAmbience(realDt, anyAggro);
+    this.musicTimer -= realDt;
+    if (this.musicTimer <= 0) {
+      this.musicTimer = 0.4;
+      const m = this.pickMusic(aggroCount);
+      this.audio.setMusic(m.cue, m.intensity);
+    }
 
     // 6. Player Movement, Climbing, Gliding, Combat & Bow
     const moveMag = this.updatePlayerPhysicsAndActions(realDt, simDt, inp, bulletTime, imminentThreat);
@@ -3292,6 +3322,30 @@ export class DawnbellEngine {
     }
     st.coming = true;
     this.showToast('You whistle for Bramble.', 1.6);
+  }
+
+  /** Which piece of the score fits where Wren is and what is happening. */
+  private pickMusic(aggroCount: number): { cue: CueId; intensity: number } {
+    if (aggroCount > 0) {
+      const lowHp = this.inv.hp <= Math.max(2, this.inv.maxHp * 0.3) ? 0.25 : 0;
+      const boss = this.enemies.getActiveBoss(this.px, this.pz);
+      if (boss) return { cue: 'boss', intensity: Math.min(1, 0.55 + 0.35 * (1 - boss.hp / boss.maxHp) + lowHp) };
+      return { cue: 'combat', intensity: Math.min(1, 0.1 + aggroCount * 0.2 + lowHp) };
+    }
+    if (inPocket(this.px)) {
+      const id = this.saga?.roomAt(this.px, this.pz)?.def.id ?? '';
+      return { cue: /^(hd|mw|gl|seal)|cellar|cell$/.test(id) ? 'deep' : 'hearth', intensity: 0 };
+    }
+    const region = regionIdAt(this.px, this.pz);
+    const b = this.hereBiome;
+    if (region === 'fen' || b === 'swamp') return { cue: 'fen', intensity: 0 };
+    if (this.timeOfDay === 'starlight') return { cue: 'night', intensity: 0 };
+    if (region === 'wilds' || region === 'quarry' || b === 'wilds') return { cue: 'deep', intensity: 0 };
+    if (isTownAt(this.px, this.pz) || b === 'village') return { cue: 'town', intensity: 0 };
+    if (region === 'coast' || region === 'wizard' || b === 'shore') return { cue: 'coast', intensity: 0 };
+    if (region === 'frost' || region === 'windcrest' || b === 'snow' || b === 'peak') return { cue: 'peaks', intensity: 0 };
+    if (region === 'desert' || region === 'ember' || b === 'desert' || b === 'canyon') return { cue: 'desert', intensity: 0 };
+    return { cue: 'meadow', intensity: 0 };
   }
 
   private updateWeather(dt: number): void {

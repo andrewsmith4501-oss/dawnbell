@@ -89,6 +89,8 @@ export interface HudActions {
   onToggleLamp: () => void;
   onCycleTime: () => void;
   onCycleGraphics: () => string;
+  onCycleMusic: () => string;
+  getMusicLabel: () => string;
   getGraphicsLabel: () => string;
   onFastTravel: (landmarkId: string) => void;
   onSelectRune: (id: RuneId) => void;
@@ -554,6 +556,7 @@ export class GameHud {
             <button id="btn-pause-gfx" class="btn-secondary menu-nav-item">Graphics: Auto</button>
             <button id="btn-pause-time" class="btn-secondary menu-nav-item">Time: Morning</button>
             <button id="btn-pause-mute" class="btn-secondary menu-nav-item">Sound: On</button>
+            <button id="btn-pause-music" class="btn-secondary menu-nav-item">Music: Full</button>
             <button id="btn-restart" class="btn-secondary menu-nav-item">Restart</button>
             <button id="btn-title" class="btn-secondary menu-nav-item">Title</button>
           </div>
@@ -795,6 +798,11 @@ export class GameHud {
     gfxBtn.textContent = this.actions.getGraphicsLabel();
     gfxBtn.addEventListener('click', () => {
       gfxBtn.textContent = this.actions.onCycleGraphics();
+    });
+    const musicBtn = this.root.querySelector('#btn-pause-music') as HTMLButtonElement;
+    musicBtn.textContent = this.actions.getMusicLabel();
+    musicBtn.addEventListener('click', () => {
+      musicBtn.textContent = this.actions.onCycleMusic();
     });
     this.pauseTimeBtn.addEventListener('click', () => {
       this.actions.onCycleTime();

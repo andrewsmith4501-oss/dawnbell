@@ -1649,3 +1649,32 @@ body[data-touch="1"] .boss-bar {
     height: 140px;
   }
 }
+
+/* Touch: keep Wren clear. Rune bar sits top-right under the icon buttons,
+   the tap prompt sits top-centre, and banners/toasts drop just below it. */
+body[data-touch="1"] #hud-layer .hud-bottom-left {
+  left: auto;
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  top: calc(54px + env(safe-area-inset-top, 0px));
+  bottom: auto;
+  transform: none;
+}
+
+body[data-touch="1"] #hud-layer .interact-prompt {
+  top: calc(56px + env(safe-area-inset-top, 0px));
+  bottom: auto;
+  max-width: 36vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body[data-touch="1"] #hud-layer .hud-top-center {
+  top: calc(116px + env(safe-area-inset-top, 0px));
+  max-width: min(520px, 62vw);
+}
+
+body[data-touch="1"] #hud-layer .boss-bar {
+  top: auto;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+}
