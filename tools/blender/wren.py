@@ -507,7 +507,8 @@ def build(out_path):
     kit.bake_ao(body, samples=16, distance=0.18)
     arm = kit.make_armature('WrenRig', BONES)
     kit.skin_to(body, arm)
-    props = [build_sword(M), build_shield(M), build_bow(M), build_arrow(M), build_glider(M)]
+    import weapons
+    props = [build_sword(M), build_shield(M), build_bow(M), build_arrow(M), build_glider(M)] + weapons.weapons(M) + weapons.forage()
     for p in props:
         others = [o for o in props if o is not p] + [body]
         for o in others:

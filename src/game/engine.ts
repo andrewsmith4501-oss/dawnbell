@@ -1,5 +1,8 @@
 import * as THREE from 'three';
-import { loadModel, markRest, applyWrenModel, setTownPieces } from './models';
+import { loadModel, loadedModel, markRest, applyWrenModel, setTownPieces } from './models';
+import { createGear, loadGear, equippedWeapon, wearWeapon, addWeapon, dropWeapon as dropGearWeapon, cook, eat, tickBuffs, weaponDrop, WEAPONS, INGREDIENTS, DISH_BY_ID, DISHES, type GearState, type DishId, type WeaponId, type IngredientId } from './gear';
+import { GearWorld } from './gearWorld';
+import { Satchel } from '../ui/satchel';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   WATER_Y,
@@ -339,6 +342,11 @@ export class DawnbellEngine {
   private saga!: SagaSystem;
   private terrain!: TerrainStreamer;
   private flora!: FloraStreamer;
+  private gear: GearState = createGear();
+  private gearWorld!: GearWorld;
+  private satchel!: Satchel;
+  private satchelOpen = false;
+  private packFullToast = 0;
   private pois!: PoiStreamer;
   private streamTier: 'low' | 'medium' | 'high' | '' = '';
   /** Saga content is written in design-map coordinates: these groups carry it to the real world. */
@@ -455,8 +463,35 @@ export class DawnbellEngine {
     this.gfx.resize(this.mountEl.clientWidth || window.innerWidth, Math.max(1, this.mountEl.clientHeight || window.innerHeight), true);
     this.gfx.apply();
 
-    this.input.attach(this.renderer.domElement, () => this.gameState === 'playing' && !this.mapOpen && !this.dialogue);
+    this.input.attach(this.renderer.domElement, () => this.gameState === 'playing' && !this.mapOpen && !this.dialogue && !this.satchelOpen);
     window.addEventListener('resize', this.onResizeBound);
+    this.satchel = new Satchel({
+      gear: () => this.gear,
+      apples: () => this.inv.apples,
+      meals: () => this.inv.meals,
+      canOpen: () => this.gameState === 'playing' && !this.mapOpen && !this.dialogue,
+      opened: (open) => {
+        this.satchelOpen = open;
+        if (open && document.pointerLockElement) document.exitPointerLock?.();
+        this.emitHud();
+      },
+      equip: (i) => {
+        if (i >= 0 && i < this.gear.weapons.length) this.gear.equipped = i;
+        this.showWeaponModel();
+        this.audio.playPickup();
+        this.saveProgress();
+      },
+      drop: (i) => {
+        const w = this.gear.weapons[i];
+        if (w && dropGearWeapon(this.gear, i)) {
+          this.gearWorld.dropWeapon(w.id, this.px + Math.sin(this.pYaw) * 1.6, this.py, this.pz + Math.cos(this.pYaw) * 1.6);
+          this.showWeaponModel();
+          this.saveProgress();
+        }
+      },
+      cook: (id) => this.cookDish(id),
+      eat: (id) => this.eatFood(id),
+    });
 
     this.setGameState('title');
     this.running = true;
@@ -521,6 +556,7 @@ export class DawnbellEngine {
           // 2 = positions are in the full-size world (before: the small design map)
           worldV: 3,
           discovered: [...this.discovered],
+          gear: this.gear,
         })
       );
     } catch {
@@ -552,6 +588,8 @@ export class DawnbellEngine {
           this.timeOfDay = data.timeOfDay;
         }
         this.saga.load(data.saga);
+        this.gear = loadGear(data.gear);
+        this.showWeaponModel();
         this.discovered = new Set(Array.isArray(data.discovered) ? data.discovered : []);
         if (data.worldPos && typeof data.worldPos.x === 'number') {
           data.px = data.worldPos.x;
@@ -853,6 +891,8 @@ export class DawnbellEngine {
     this.terrain = new TerrainStreamer(this.mats, STREAM_TIERS[tier]);
     this.scene.add(this.terrain.group);
     this.flora = new FloraStreamer(this.mats, FLORA_TIERS[tier], this.world.colliders, this.world.grassUniforms);
+    this.gearWorld = new GearWorld((x, z) => this.flora.underBuilding(x, z, 1));
+    this.scene.add(this.gearWorld.group);
     this.flora.onModels = (g) => {
       swapBoxFlora(this.world.group, g, tier === 'high');
       this.puffClouds(g);
@@ -897,6 +937,7 @@ export class DawnbellEngine {
         .then((g) => {
           const link = applyWrenModel(hero, g);
           if (link) this.modelSyncs.push(() => link.sync());
+          this.showWeaponModel();
         })
         .catch((e) => console.warn('Wren model failed to load; keeping the voxel Wren', e));
     }
@@ -1264,6 +1305,9 @@ export class DawnbellEngine {
   startNewGame(startChapter: ChapterId = 1, skipIntroDialogue = false, sagaSkip = 1): void {
     this.audio.unlock();
     this.inv = createInitialInventory();
+    this.gear = createGear();
+    this.gearWorld?.reset();
+    this.showWeaponModel();
     this.story = createStoryState(startChapter);
     this.sideQuests = createSideQuestState();
     this.puzzles = createPuzzleState();
@@ -1760,6 +1804,13 @@ export class DawnbellEngine {
       }
     }
 
+    if (this.satchelOpen) {
+      if (this.gameState !== 'playing') this.satchel.close();
+      this.updateParticles(realDt);
+      this.satchel.updateChip(true);
+      return;
+    }
+
     // Handle global Pause / Map / Journal / Dialogue dismissals
     if (this.gameState === 'playing') {
       if (this.dialogue && this.dialogueChoices) {
@@ -1878,7 +1929,9 @@ export class DawnbellEngine {
     }
 
     // 3. Quick Heal
-    if (inp.healPressed) {
+    if (inp.healPressed && this.inv.hp < this.inv.maxHp && this.bestDish()) {
+      this.eatFood(this.bestDish()!);
+    } else if (inp.healPressed) {
       const healRes = consumeHealingItem(this.inv);
       if (healRes.healed > 0) {
         this.inv = healRes.inv;
@@ -2071,7 +2124,7 @@ export class DawnbellEngine {
         this.spinChargeTime += realDt;
       } else {
         if (this.spinChargeTime >= 0.55 && !this.stamina.exhausted) {
-          this.stamina = stepStamina(this.stamina, 'sprint', 0.9, true);
+          this.stamina = this.buffStamina(stepStamina(this.stamina, 'sprint', 0.9, true));
           this.startSwordSwing(true);
         }
         this.spinChargeTime = 0;
@@ -2242,7 +2295,7 @@ export class DawnbellEngine {
         this.climbCooldown = 0.45;
       }
 
-      this.stamina = stepStamina(this.stamina, activity, realDt, false);
+      this.stamina = this.buffStamina(stepStamina(this.stamina, activity, realDt, false));
       return climbInput;
     }
 
@@ -2526,7 +2579,7 @@ export class DawnbellEngine {
       }
     }
 
-    this.stamina = stepStamina(this.stamina, activity, realDt, this.grounded);
+    this.stamina = this.buffStamina(stepStamina(this.stamina, activity, realDt, this.grounded));
     return wishMag;
   }
 
@@ -2675,7 +2728,9 @@ export class DawnbellEngine {
   }
 
   private checkSwordHits(): void {
-    const reach = this.isSpinning ? 3.2 : 2.7;
+    const weapon = equippedWeapon(this.gear);
+    const reach = (this.isSpinning ? 3.2 : 2.7) + weapon.reach;
+    let landed = false;
     const fx = Math.sin(this.pYaw);
     const fz = Math.cos(this.pYaw);
     const dmg = Math.round(
@@ -2684,7 +2739,10 @@ export class DawnbellEngine {
         isSpinAttack: this.isSpinning,
         isFlurryRush: this.flurryTimer > 0,
         isJumpStrike: !this.grounded,
-      }) * ((this.saga.F.sword as number) >= 2 ? 1.35 : 1)
+      }) *
+        ((this.saga.F.sword as number) >= 2 ? 1.35 : 1) *
+        weapon.power *
+        (this.gear.buffs.might ? 1.3 : 1)
     );
 
     const cb: EnemyUpdateCallbacks = {
@@ -2707,12 +2765,14 @@ export class DawnbellEngine {
       if (!this.isSpinning && dot < 0.15) continue;
 
       this.attackHitSet.add(e.id);
-      const kb = this.isSpinning || this.comboStep === 3 ? 12 : 6.5;
+      const kb = (this.isSpinning || this.comboStep === 3 ? 12 : 6.5) * (weapon.kind === 'club' ? 1.6 : 1);
+      landed = true;
       this.enemies.damageEnemy(e, dmg, (dx / (dist || 1)) * kb, (dz / (dist || 1)) * kb, cb, this.isSpinning ? { pierce: true } : undefined);
       this.audio.playHit(this.isSpinning || this.comboStep === 3);
       this.hitstopTimer = this.isSpinning || this.comboStep === 3 ? 0.055 : 0.032;
       this.trauma = Math.min(1, this.trauma + (this.isSpinning ? 0.35 : 0.16));
     }
+    if (landed) this.wearEquipped();
 
     // Strike Stillstone Boulders to build kinetic launch energy!
     for (let i = 0; i < this.world.stasisBoulders.length; i++) {
@@ -2942,8 +3002,155 @@ export class DawnbellEngine {
     }
   }
 
+  private cookFire: { x: number; y: number; z: number } | null = null;
+
+  /** Food buffs: Sunleaf makes everything cost far less stamina. */
+  private buffStamina(next: StaminaState): StaminaState {
+    if (!this.gear.buffs.stamina || next.current >= this.stamina.current) return next;
+    const spent = this.stamina.current - next.current;
+    const current = this.stamina.current - spent * 0.35;
+    return { ...next, current, exhausted: next.exhausted && current <= 0 };
+  }
+
+  private wearEquipped(): void {
+    const before = equippedWeapon(this.gear);
+    const res = wearWeapon(this.gear);
+    if (res === 'worn') this.showToast(`Your ${before.name} is badly worn!`, 2.2);
+    else if (res === 'broke') {
+      this.showToast(`Your ${before.name} broke! Now holding the ${equippedWeapon(this.gear).name}.`, 3);
+      this.audio.playHit(true);
+      this.spawnParticles(this.px + Math.sin(this.pYaw), this.py + 1.1, this.pz + Math.cos(this.pYaw), 0xd8dde6, 18, 6, 6, 0.12);
+      this.trauma = Math.min(1, this.trauma + 0.3);
+      this.showWeaponModel();
+    }
+    if (res !== 'ok') this.saveProgress();
+  }
+
+  /** Show the equipped weapon in Wren's hand (Blender models live in wren.glb). */
+  private showWeaponModel(): void {
+    const hand = this.hero?.sword;
+    const g = loadedModel('wren');
+    if (!hand || !g) return;
+    const def = equippedWeapon(this.gear);
+    const own = hand.userData.weapons as Record<string, THREE.Object3D> | undefined;
+    const models: Record<string, THREE.Object3D> = own ?? {};
+    if (!own) {
+      hand.userData.weapons = models;
+      for (const w of Object.values(WEAPONS)) {
+        if (w.model === 'Sword') continue;
+        const src = g.scene.getObjectByName(w.model);
+        if (!src) continue;
+        const c = src.clone(true);
+        c.position.set(0, 0, 0);
+        c.rotation.set(0, 0, 0);
+        c.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh) {
+            m.castShadow = true;
+            const mat = m.material as THREE.MeshStandardMaterial;
+            if (!mat.vertexColors && m.geometry.getAttribute('color')) {
+              m.material = mat.clone();
+              (m.material as THREE.MeshStandardMaterial).vertexColors = true;
+            }
+          }
+        });
+        c.visible = false;
+        hand.add(c);
+        models[w.model] = c;
+      }
+    }
+    for (const c of hand.children) {
+      if (c.name === 'Sword') c.visible = def.model === 'Sword';
+    }
+    for (const [name, c] of Object.entries(models)) c.visible = name === def.model;
+  }
+
+  private updateGear(dt: number): void {
+    tickBuffs(this.gear, dt);
+    this.packFullToast = Math.max(0, this.packFullToast - dt);
+    this.gearWorld.update(dt, this.px, this.py, this.pz, this.gear, (p) => {
+      if (p.kind === 'weapon') {
+        const id = p.id as WeaponId;
+        if (!addWeapon(this.gear, id)) {
+          if (this.packFullToast <= 0) {
+            this.showToast('Your weapon pack is full. Drop one from the satchel (B) to take this.', 2.6);
+            this.packFullToast = 5;
+          }
+          return false;
+        }
+        this.audio.playChestOpen();
+        this.spawnParticles(p.x, p.y + 0.5, p.z, 0xffe6a0, 12, 4);
+        this.showToast(`Took the ${WEAPONS[id].name}. Equip it from the satchel (B).`, 2.6);
+        this.saveProgress();
+        return true;
+      }
+      const id = p.id as IngredientId;
+      if (id === 'apple') this.inv.apples += 1;
+      else this.gear.pantry[id] += 1;
+      this.audio.playPickup();
+      this.spawnParticles(p.x, p.y + 0.3, p.z, 0x9ae08a, 8, 3.5);
+      this.showToast(`Picked ${INGREDIENTS[id].name} (${INGREDIENTS[id].blurb})`, 2.2);
+      return true;
+    });
+  }
+
+  private cookDish(id: DishId): void {
+    if (id === 'skewer') {
+      const res = cookHeartyMeal(this.inv);
+      if (!res.cooked) return;
+      this.inv = res.inv;
+      const mRes = setSideQuestProgress(this.sideQuests, 'mira_harvest', this.inv.apples + this.inv.meals, false);
+      this.sideQuests = mRes.state;
+    } else {
+      const res = cook(this.gear, id, this.inv.apples);
+      if (!res.ok) return;
+      this.inv.apples = res.apples;
+    }
+    this.audio.playCook();
+    const f = this.cookFire;
+    if (f) this.spawnParticles(f.x, f.y + 1.3, f.z, 0xffd860, 16, 4.5, -2, 0.16);
+    this.showToast(`Cooked ${DISH_BY_ID[id].name}!`, 2);
+    this.saveProgress();
+  }
+
+  /** The best healing food you carry (cooked dishes only). */
+  private bestDish(): DishId | null {
+    let best: DishId | null = null;
+    for (const d of DISHES) if (d.id !== 'skewer' && (this.gear.dishes[d.id] ?? 0) > 0 && (!best || d.heal > DISH_BY_ID[best].heal)) best = d.id;
+    return best;
+  }
+
+  private eatFood(id: DishId | 'meal' | 'apple'): void {
+    if (id === 'meal' || id === 'apple' || id === 'skewer') {
+      if (id === 'meal' || id === 'skewer') {
+        if (this.inv.meals <= 0) return;
+        this.inv.meals -= 1;
+        this.inv.hp = Math.min(this.inv.maxHp, this.inv.hp + 6);
+      } else {
+        if (this.inv.apples <= 0) return;
+        this.inv.apples -= 1;
+        this.inv.hp = Math.min(this.inv.maxHp, this.inv.hp + 2);
+      }
+      this.showToast(id === 'apple' ? 'Ate a Wild Apple (+1 heart)' : 'Ate a Hearty Skewer (+3 hearts)', 2);
+    } else {
+      const d = eat(this.gear, id);
+      if (!d) return;
+      this.inv.hp = Math.min(this.inv.maxHp, this.inv.hp + d.heal);
+      if (d.refill) this.stamina = { ...this.stamina, current: this.stamina.max, exhausted: false };
+      this.showToast(`Ate ${d.name}. ${d.blurb}`, 2.8);
+    }
+    this.audio.playCook();
+    this.spawnParticles(this.px, this.py + 1.2, this.pz, 0x72f078, 14, 4, -2);
+    this.saveProgress();
+    this.emitHud();
+  }
+
   private handleEnemyKilled(e: EnemyEntity): void {
     this.enemiesDefeated++;
+    {
+      const drop = weaponDrop(e.variant ?? (e.kind === 'wisp' ? 'gloom' : e.kind), Math.random());
+      if (drop) this.gearWorld.dropWeapon(drop, e.x, e.y, e.z);
+    }
     this.saga.onEnemyKilled(e);
     this.inv.marks += e.kind === 'sentinel' ? 80 : e.kind === 'beetle' ? 15 : 8;
     this.hitstopTimer = e.kind === 'sentinel' ? 0.08 : 0.04;
@@ -3554,6 +3761,7 @@ export class DawnbellEngine {
   }
 
   private updatePickupsAndInteractions(realDt: number, inp: ReturnType<InputManager['poll']>): void {
+    this.updateGear(realDt);
     // Auto-collect nearby apples & marks
     for (const p of this.world.pickups) {
       if (p.collected) continue;
@@ -3666,19 +3874,10 @@ export class DawnbellEngine {
       const d = Math.hypot(cf.x - this.px, cf.z - this.pz);
       if (d < 3.0 && Math.abs(cf.y - this.py) < 2.2 && d < bestDist) {
         bestDist = d;
-        this.promptLabel = this.inv.apples > 0 ? 'Cook Hearty Skewer (1 Apple)' : 'Warm Campfire (Need 1 Apple to Cook)';
+        this.promptLabel = 'Cook at the Pot';
         this.nearestInteractAction = () => {
-          const res = cookHeartyMeal(this.inv);
-          if (res.cooked) {
-            this.inv = res.inv;
-            const mRes = setSideQuestProgress(this.sideQuests, 'mira_harvest', this.inv.apples + this.inv.meals, false);
-            this.sideQuests = mRes.state;
-            this.audio.playCook();
-            this.spawnParticles(cf.x, cf.y + 1.3, cf.z, 0xffd860, 14, 4.5, -2, 0.16);
-            this.showToast('Cooked Hearty Skewer! Press H to restore 3 Hearts!', 2.8);
-          } else {
-            this.showToast('Gather Wild Apples under trees to cook Hearty Skewers!', 2.4);
-          }
+          this.cookFire = { x: cf.x, y: cf.y, z: cf.z };
+          this.satchel.open('cook', true);
         };
       }
     }
@@ -4565,6 +4764,7 @@ export class DawnbellEngine {
   }
 
   private emitHud(): void {
+    this.satchel?.updateChip(this.gameState === 'playing' && !this.mapOpen);
     // Project locked enemy to screen space safely (guarded by z in [-1, 1])
     let lockedTargetScreen: HudSnapshot['lockedTargetScreen'] = null;
     if (this.lockedTarget && !this.lockedTarget.dead) {
