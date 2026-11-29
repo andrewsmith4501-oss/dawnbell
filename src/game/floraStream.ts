@@ -171,7 +171,17 @@ export class FloraStreamer {
     this.settings = settings;
     this.colliders = colliders;
     this.group.name = 'flora-stream';
-    this.field = new GrassField(settings.field, grassUniforms.uTime, (x, z, pad) => this.excluded(x, z, pad));
+    this.field = new GrassField(settings.field, grassUniforms.uTime, (x, z, pad) => {
+      // Grass still grows in the towns' outer quarters, just not under houses and plazas
+      for (const e of this.exclusions) {
+        if (e.r > 24) continue;
+        const dx = x - e.x;
+        const dz = z - e.z;
+        const rr = e.r + pad - 2;
+        if (dx * dx + dz * dz < rr * rr) return true;
+      }
+      return false;
+    });
     this.group.add(this.field.mesh);
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: mats.texWood, roughness: 0.88, bumpMap: mats.bumpWood, bumpScale: 0.045 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: mats.texCloth, roughness: 0.82 });

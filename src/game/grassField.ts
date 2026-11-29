@@ -166,7 +166,7 @@ export class GrassField {
         const g = BIOME_GREEN[p.biome];
         if (!g) continue;
         if (p.h < WATER_Y + 0.35 || p.road > 0.08) continue;
-        if (hash2(hx * 7 + 3, hz * 11 + 5) > g[2] * (1 - p.road * 6)) continue;
+        if (hash2(hx * 7 + 3, hz * 11 + 5) > g[2] * (1 - p.road * 6) * (1 - p.region * 0.45)) continue;
         if (this.excluded(x, z, 0.6)) continue;
         const y = getTerrainHeight(x, z);
         const s = 0.7 + hash2(hx * 3, hz * 13) * 0.6;

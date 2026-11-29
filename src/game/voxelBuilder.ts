@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { npcModel } from './models';
+import { npcModel, townPiece } from './models';
 
 export interface MaterialLibrary {
   bumpStone: THREE.CanvasTexture;
@@ -1206,6 +1206,26 @@ export function buildCottage(
   const leaf = mats.getMat('#4ca840', { roughness: 0.86 });
   const flowerR = mats.getMat('#f06464', { roughness: 0.7 });
   const flowerY = mats.getMat('#ffd854', { roughness: 0.7 });
+  const barrelWood = mats.getMat('#805028', { roughness: 0.8, bump: 'wood', pattern: 'wood' });
+  const iron = mats.getMat('#3c424e', { roughness: 0.38, metalness: 0.78 });
+  // Blender-made pieces take the game's materials by slot (shingles carry their own pattern)
+  const slots: Record<string, THREE.Material> = {
+    roof: mats.getMat(roofColor, { roughness: 0.8 }),
+    roofDark: mats.getMat(new THREE.Color(roofColor).multiplyScalar(0.82).getHex(), { roughness: 0.84 }),
+    wall,
+    beam,
+    door: doorWood,
+    shutter: shutterWood,
+    glow: winGlow,
+    iron,
+    gold,
+    leaf,
+    flowerR,
+    flowerY,
+    stone: stoneBase,
+    barrel: barrelWood,
+  };
+  const piece = (name: string) => townPiece(name, (sl) => slots[sl]);
 
   // Deep stone foundation skirt (anchors solidly on slopes!) & plaster walls
   addVoxelBox(g, w + 0.34, 1.8, d + 0.34, stoneBase, 0, -0.88, 0);
@@ -1223,9 +1243,15 @@ export function buildCottage(
 
   // Recessed arched-lintel front door + wooden porch awning + stone steps + hanging lantern
   const frontZ = d / 2;
-  addVoxelBox(g, 1.15, 1.85, 0.14, doorWood, 0, 1.42, frontZ + 0.02);
-  addVoxelBox(g, 1.38, 0.2, 0.22, beam, 0, 2.38, frontZ + 0.05);
-  addVoxelBox(g, 0.12, 0.12, 0.08, gold, 0.36, 1.35, frontZ + 0.12);
+  const doorM = piece('door');
+  if (doorM) {
+    doorM.position.set(0, 0.5, frontZ + 0.02);
+    g.add(doorM);
+  } else {
+    addVoxelBox(g, 1.15, 1.85, 0.14, doorWood, 0, 1.42, frontZ + 0.02);
+    addVoxelBox(g, 1.38, 0.2, 0.22, beam, 0, 2.38, frontZ + 0.05);
+    addVoxelBox(g, 0.12, 0.12, 0.08, gold, 0.36, 1.35, frontZ + 0.12);
+  }
   addVoxelBox(g, 1.55, 0.22, 0.78, stoneBase, 0, 0.11, frontZ + 0.36);
   // Small timber porch canopy over front door
   const awning = addVoxelBox(g, 1.75, 0.14, 0.85, roofDark, 0, 2.62, frontZ + 0.42);
@@ -1241,6 +1267,12 @@ export function buildCottage(
     const wg = new THREE.Group();
     wg.position.set(wx, wy, wz);
     wg.rotation.y = rotY;
+    const wm = piece('window');
+    if (wm) {
+      wg.add(wm);
+      g.add(wg);
+      return;
+    }
     addVoxelBox(wg, 0.84, 0.84, 0.12, beam, 0, 0, 0);
     addVoxelBox(wg, 0.64, 0.64, 0.14, winGlow, 0, 0, 0.01, false);
     // Window cross mullions
@@ -1277,32 +1309,65 @@ export function buildCottage(
   // Stepped shingled storybook gable roof with ridge beam & decorative gable finials
   const steps = 6;
   const ov = 0.52;
-  for (let i = 0; i < steps; i++) {
+  const roofM = piece('roof');
+  const gableM = roofM && piece('gable');
+  if (roofM && gableM) {
+    // Real pitched roof: eaves hang below the wall top, gables fill the ends
+    const span = d / 2 + ov;
+    const roofH = steps * 0.33 + 0.4;
+    const top = 0.5 + wallH;
+    const base = top - (roofH * ov) / span;
+    roofM.position.set(0, base, 0);
+    roofM.scale.set(w + ov * 2, roofH, d + ov * 2);
+    g.add(roofM);
+    gableM.position.set(0, top, 0);
+    gableM.scale.set(w, (roofH * (d / 2)) / span - 0.04, d);
+    g.add(gableM);
+    const ridgeTop = base + roofH + 0.06;
+    addVoxelBox(g, w + ov * 2 + 0.2, 0.2, 0.3, beam, 0, ridgeTop, 0);
+    for (const sx of [-1, 1]) addVoxelBox(g, 0.2, 0.5, 0.2, beam, sx * (w / 2 + ov + 0.06), ridgeTop + 0.2, 0);
+  }
+  for (let i = 0; i < (roofM && gableM ? 0 : steps); i++) {
     const t = i / steps;
     const dd = (d + ov * 2) * (1 - t * 0.86);
     addVoxelBox(g, w + ov * 2, 0.36, dd, i % 2 === 0 ? roof : roofDark, 0, 0.5 + wallH + 0.16 + i * 0.33, 0);
   }
   const ridgeY = 0.5 + wallH + 0.16 + steps * 0.33;
-  addVoxelBox(g, w + ov * 2 + 0.2, 0.24, 0.44, beam, 0, ridgeY, 0);
-  for (const sx of [-1, 1]) {
-    addVoxelBox(g, 0.22, 0.55, 0.22, beam, sx * (w / 2 + ov), ridgeY + 0.24, 0);
+  if (!(roofM && gableM)) {
+    addVoxelBox(g, w + ov * 2 + 0.2, 0.24, 0.44, beam, 0, ridgeY, 0);
+    for (const sx of [-1, 1]) {
+      addVoxelBox(g, 0.22, 0.55, 0.22, beam, sx * (w / 2 + ov), ridgeY + 0.24, 0);
+    }
   }
 
   // Stacked firewood rack & rain barrel tucked beside cottage wall
-  const barrelWood = mats.getMat('#805028', { roughness: 0.8, bump: 'wood', pattern: 'wood' });
-  const iron = mats.getMat('#3c424e', { roughness: 0.38, metalness: 0.78 });
-  addVoxelBox(g, 0.66, 0.85, 0.66, barrelWood, -w / 2 - 0.45, 0.42, d * 0.28);
-  addVoxelBox(g, 0.7, 0.08, 0.7, iron, -w / 2 - 0.45, 0.22, d * 0.28);
-  addVoxelBox(g, 0.7, 0.08, 0.7, iron, -w / 2 - 0.45, 0.66, d * 0.28);
-  for (let l = 0; l < 3; l++) {
-    addVoxelBox(g, 0.24, 0.22, 0.95, beam, w / 2 + 0.34, 0.14 + l * 0.22, -d * 0.24);
+  const barrelM = piece('barrel');
+  const logsM = piece('logs');
+  if (barrelM && logsM) {
+    barrelM.position.set(-w / 2 - 0.45, 0, d * 0.28);
+    logsM.position.set(w / 2 + 0.4, 0, -d * 0.24);
+    g.add(barrelM, logsM);
+  } else {
+    addVoxelBox(g, 0.66, 0.85, 0.66, barrelWood, -w / 2 - 0.45, 0.42, d * 0.28);
+    addVoxelBox(g, 0.7, 0.08, 0.7, iron, -w / 2 - 0.45, 0.22, d * 0.28);
+    addVoxelBox(g, 0.7, 0.08, 0.7, iron, -w / 2 - 0.45, 0.66, d * 0.28);
+    for (let l = 0; l < 3; l++) {
+      addVoxelBox(g, 0.24, 0.22, 0.95, beam, w / 2 + 0.34, 0.14 + l * 0.22, -d * 0.24);
+    }
   }
 
   if (opts.hasChimney || opts.isSmithy) {
     const ch = wallH - 2.8;
+    const chim = piece('chimney');
+    if (chim) {
+      chim.position.set(w * 0.32, 2.9 + ch / 2, -d * 0.22);
+      chim.scale.set(1, (5.1 + ch) / 5.1, 1);
+      g.add(chim);
+    } else {
     addVoxelBox(g, 1.0, 5.1 + ch, 1.0, stoneBase, w * 0.32, 2.9 + ch / 2, -d * 0.22);
     addVoxelBox(g, 1.24, 0.26, 1.24, mats.getMat('#5a5854', { bump: 'stone' }), w * 0.32, 5.55 + ch, -d * 0.22);
     addVoxelBox(g, 0.58, 0.42, 0.58, mats.getMat('#b85438', { roughness: 0.8 }), w * 0.32, 5.85 + ch, -d * 0.22); // terracotta chimney pot
+    }
   }
 
   if (opts.isSmithy) {
@@ -1693,6 +1758,13 @@ export function buildSignpost(mats: MaterialLibrary): THREE.Group {
   const stone = mats.getMat('#82858e', { roughness: 0.9, bump: 'stone' });
   const glow = mats.getMat('#ffe28a', { emissive: '#ffae38', emissiveIntensity: 0.9, roughness: 0.2 });
 
+  const sm = townPiece('sign', (sl) => ({ beam: post, door: board } as Record<string, THREE.Material>)[sl]);
+  if (sm) {
+    addVoxelBox(g, 0.48, 0.22, 0.48, stone, 0, 0.11, 0);
+    sm.position.set(-0.3, 0.1, 0);
+    g.add(sm);
+    return g;
+  }
   // Mossy stone base + framed timber signboard + directional arrow + mini hanging charm
   addVoxelBox(g, 0.48, 0.22, 0.48, stone, 0, 0.11, 0);
   addVoxelBox(g, 0.18, 1.55, 0.18, post, 0, 0.85, 0);
@@ -1717,6 +1789,13 @@ export function buildWell(mats: MaterialLibrary): THREE.Group {
   const roof = mats.getMat('#a44436', { roughness: 0.78, pattern: 'roof' });
   const rope = mats.getMat('#d8be84', { roughness: 0.9 });
   const water = mats.getMat('#2a76b4', { roughness: 0.16, metalness: 0.24 });
+  const wm = townPiece('well', (sl) => ({ stone, beam: wood, roof: mats.getMat('#a44436', { roughness: 0.78 }), rope, water, barrel: wood } as Record<string, THREE.Material>)[sl]);
+  if (wm) {
+    addVoxelBox(g, 1.72, 1.0, 1.72, stone, 0, -0.49, 0);
+    wm.scale.setScalar(0.86);
+    g.add(wm);
+    return g;
+  }
 
   // Stone wall + deep anchor plinth + coping rim (strictly non-overlapping corners)
   addVoxelBox(g, 1.72, 1.0, 1.72, stone, 0, -0.49, 0);
@@ -1747,6 +1826,23 @@ export function buildMarketStall(mats: MaterialLibrary, awningColor = '#d64838')
   const woodL = mats.getMat('#b6804a', { roughness: 0.78, bump: 'wood', pattern: 'wood' });
   const awningR = mats.getMat(awningColor, { roughness: 0.82, pattern: 'cloth' });
   const awningW = mats.getMat('#f6eedc', { roughness: 0.84, pattern: 'cloth' });
+  const stallM = townPiece('stall', (sl) =>
+    (({
+      beam: wood,
+      door: woodL,
+      awning: awningR,
+      cloth: awningW,
+      barrel: wood,
+      flowerR: mats.getMat('#e84a3a', { roughness: 0.6 }),
+      flowerY: mats.getMat('#f4c852', { roughness: 0.6 }),
+      leaf: mats.getMat('#68c448', { roughness: 0.6 }),
+    }) as Record<string, THREE.Material>)[sl]
+  );
+  if (stallM) {
+    stallM.position.z = -0.4;
+    g.add(stallM);
+    return g;
+  }
 
   addVoxelBox(g, 2.5, 0.85, 1.25, wood, 0, 0.42, 0);
   addVoxelBox(g, 2.66, 0.12, 1.38, woodL, 0, 0.9, 0);

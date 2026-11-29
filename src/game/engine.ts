@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { loadModel, markRest, applyWrenModel } from './models';
+import { loadModel, markRest, applyWrenModel, setTownPieces } from './models';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   WATER_Y,
@@ -846,6 +846,7 @@ export class DawnbellEngine {
 
   private buildAllSceneObjects(): void {
     setBevelledBoxes(this.gfx.tier !== 'low' && !new URLSearchParams(location.search).has('nobevel'));
+    setTownPieces(this.gfx.tier !== 'low');
     this.world = buildOpenWorld(this.mats);
     this.scene.add(this.world.group);
     const tier = this.gfx.tier;

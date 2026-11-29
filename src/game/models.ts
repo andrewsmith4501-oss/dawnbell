@@ -11,7 +11,7 @@ const loaded = new Map<string, GLTF>();
 // Test-build hosts that only serve common web types can ship the .glb files renamed (VITE_MODEL_EXT=.wasm)
 const MODEL_EXT: string = (import.meta.env.VITE_MODEL_EXT as string | undefined) || '.glb';
 
-export const MODEL_NAMES = ['wren', 'enemies', 'flora', 'npcs', 'people'] as const;
+export const MODEL_NAMES = ['wren', 'enemies', 'flora', 'npcs', 'people', 'town'] as const;
 
 export function loadModel(name: string): Promise<GLTF> {
   let p = cache.get(name);
@@ -297,4 +297,71 @@ export function assemblePerson(parts: string[], colors: Record<string, string | 
     out.add(c);
   }
   return out;
+}
+
+/* ---------------- Town pieces (tools/blender/buildings.py) ---------------- */
+const aoMats = new WeakMap<THREE.Material, THREE.Material>();
+function withAO(m: THREE.Material): THREE.Material {
+  let c = aoMats.get(m);
+  if (!c) {
+    c = m.clone();
+    (c as THREE.MeshStandardMaterial).vertexColors = true;
+    const key = m.customProgramCacheKey?.();
+    if (key) c.customProgramCacheKey = () => key + '|vc';
+    if (m.onBeforeCompile) c.onBeforeCompile = m.onBeforeCompile;
+    aoMats.set(m, c);
+  }
+  return c;
+}
+
+const uvDone = new WeakSet<THREE.BufferGeometry>();
+/** Box-projected UVs (1 unit = 1 texture repeat) so the game's detail textures show on Blender pieces. */
+function ensureUVs(geo: THREE.BufferGeometry): void {
+  if (uvDone.has(geo) || geo.getAttribute('uv')) return;
+  uvDone.add(geo);
+  const pos = geo.getAttribute('position');
+  const nrm = geo.getAttribute('normal');
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const nx = Math.abs(nrm.getX(i)), ny = Math.abs(nrm.getY(i)), nz = Math.abs(nrm.getZ(i));
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    if (ny >= nx && ny >= nz) uv.set([x, z], i * 2);
+    else if (nx >= nz) uv.set([z, y], i * 2);
+    else uv.set([x, y], i * 2);
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
+
+let townPieces = true;
+/** Turn the Blender town pieces off (Fast tier keeps the light block houses). */
+export function setTownPieces(on: boolean): void {
+  townPieces = on;
+}
+
+/**
+ * A Blender town piece (roof, gable, window, door, barrel, well, ...). matFor maps the piece's
+ * material slots (roof, wall, beam, ...) to the game's own materials. Null until loaded.
+ */
+export function townPiece(name: string, matFor: (slot: string) => THREE.Material | null | undefined): THREE.Object3D | null {
+  if (!townPieces) return null;
+  const g = loadedModel('town');
+  const src = g?.scene.getObjectByName(`H_${name}`);
+  if (!src) return null;
+  const c = src.clone(true);
+  c.position.set(0, 0, 0);
+  c.rotation.set(0, 0, 0);
+  c.scale.set(1, 1, 1);
+  c.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    const slot = (m.material as THREE.Material).name.replace(/^m_/, '');
+    const gm = matFor(slot);
+    if (gm) {
+      ensureUVs(m.geometry);
+      m.material = withAO(gm);
+    }
+  });
+  return c;
 }

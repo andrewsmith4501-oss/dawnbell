@@ -34,6 +34,12 @@ try:
 except ImportError:
     pass
 
+try:
+    import buildings  # noqa: E402
+    BUILDS.update(buildings.BUILDS)
+except ImportError:
+    pass
+
 if __name__ == '__main__':
     names = sys.argv[1:] or list(BUILDS)
     os.makedirs(OUT, exist_ok=True)
