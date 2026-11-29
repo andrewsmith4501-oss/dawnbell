@@ -5090,12 +5090,23 @@ export class DawnbellEngine {
       H.legL.rotation.x = 0;
       H.legR.rotation.x = 0;
     } else {
-      H.body.rotation.set(moveMag * 0.08, 0, 0);
-      const sw = this.grounded ? Math.sin(this.walkDist * 2.3) * Math.min(1, Math.hypot(this.pvx, this.pvz) / 5.5) : 0.35;
-      H.legL.rotation.x = sw * 0.72;
-      H.legR.rotation.x = -sw * 0.72;
-      H.shinL.rotation.x = Math.max(0, -sw * 0.55);
-      H.shinR.rotation.x = Math.max(0, sw * 0.55);
+      // Walk/run cycle: legs swing from the hip, the knee bends only on the leg swinging forward
+      // (so that foot clears the ground), the body dips as the stride opens so the planted
+      // foot stays on the ground, and a run leans in with bent, pumping arms.
+      const speed = Math.hypot(this.pvx, this.pvz);
+      const run = clamp((speed - 5) / 3, 0, 1);
+      const amt = this.grounded ? Math.min(1, speed / 4) : 0;
+      const ph = this.walkDist * 2.3;
+      const sw = this.grounded ? Math.sin(ph) * amt : 0.35;
+      const swing = 0.55 + run * 0.25;
+      const knee = (0.85 + run * 0.6) * amt;
+      H.legL.rotation.x = sw * swing;
+      H.legR.rotation.x = -sw * swing;
+      H.shinL.rotation.x = this.grounded ? 0.06 * amt + Math.max(0, -Math.cos(ph)) * knee : 0.5;
+      H.shinR.rotation.x = this.grounded ? 0.06 * amt + Math.max(0, Math.cos(ph)) * knee : 0.3;
+      const open = Math.abs(sw) * swing;
+      H.body.position.y = this.grounded ? -0.8 * (1 - Math.cos(open)) * 0.85 : 0;
+      H.body.rotation.set(0.03 * amt + run * 0.12, sw * 0.06, 0);
 
       if (this.attackTimer > 0) {
         const p = 1 - this.attackTimer / (this.isSpinning ? 0.42 : 0.32);
@@ -5111,10 +5122,11 @@ export class DawnbellEngine {
         H.elL.rotation.x = -0.5;
         H.armR.rotation.set(-0.4, 0, 0);
       } else {
-        H.armL.rotation.set(-sw * 0.55, 0, 0);
-        H.armR.rotation.set(sw * 0.55 - 0.25, 0, 0);
-        H.elL.rotation.x = -0.15;
-        H.elR.rotation.x = -0.25;
+        const arm = 0.45 + run * 0.4;
+        H.armL.rotation.set(-sw * arm, 0, -0.06);
+        H.armR.rotation.set(sw * arm - 0.2, 0, 0.06);
+        H.elL.rotation.x = -0.15 - run * 0.95;
+        H.elR.rotation.x = -0.25 - run * 0.85;
       }
     }
   }

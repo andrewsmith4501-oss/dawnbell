@@ -11,10 +11,10 @@ from kit import V, G, mat, loft, tube, ellipsoid, rbox, smoothstep
 
 BONES = [
     ('body', None, (0, 0.9, 0)),
-    ('legL', 'body', (-0.13, 0.82, 0)),
-    ('shinL', 'legL', (-0.13, 0.44, 0)),
-    ('legR', 'body', (0.13, 0.82, 0)),
-    ('shinR', 'legR', (0.13, 0.44, 0)),
+    ('legL', 'body', (-0.095, 0.82, 0)),
+    ('shinL', 'legL', (-0.09, 0.44, 0)),
+    ('legR', 'body', (0.095, 0.82, 0)),
+    ('shinR', 'legR', (0.09, 0.44, 0)),
     ('armL', 'body', (-0.32, 1.36, 0)),
     ('elL', 'armL', (-0.32, 1.06, 0)),
     ('armR', 'body', (0.32, 1.36, 0)),
@@ -85,7 +85,7 @@ def w_skirt(p):
     x, y, z = p
     if y >= 0.88:
         return {'body': 1}
-    f = smoothstep(0.88, 0.6, y) * 0.6 * smoothstep(0.015, 0.13, abs(x))
+    f = smoothstep(0.88, 0.6, y) * 0.5 * smoothstep(0.015, 0.11, abs(x))
     leg = 'legL' if x < 0 else 'legR'
     return {'body': 1 - f, leg: f}
 
@@ -132,13 +132,14 @@ def build_body(M):
 
     # Legs (pants), knees, boots
     for s in (-1, 1):
-        x = 0.11 * s
-        leg = tube('leg', [(x * 0.95, 0.9, 0), (x, 0.74, 0.005), (x * 1.02, 0.6, 0.008), (x * 1.04, 0.5, 0.01),
-                           (x * 1.05, 0.44, 0.012), (x * 1.06, 0.38, 0.008), (x * 1.07, 0.26, -0.005), (x * 1.08, 0.12, 0)],
+        # legs come straight down under the hips (feet ~17 cm apart), not splayed outwards
+        x = 0.09 * s
+        leg = tube('leg', [(x * 1.12, 0.9, 0), (x * 1.06, 0.74, 0.005), (x * 1.02, 0.6, 0.008), (x * 1.0, 0.5, 0.01),
+                           (x * 0.99, 0.44, 0.012), (x * 0.98, 0.38, 0.008), (x * 0.97, 0.26, -0.005), (x * 0.96, 0.12, 0)],
                    [0.098, 0.094, 0.083, 0.07, 0.064, 0.06, 0.05, 0.04], M['pants'], segs=14)
         add(leg, w_leg)
         # boot shaft + folded cuff + foot + sole + toe cap
-        bx = x * 1.08
+        bx = x * 0.96
         add(loft('boot', [((bx, 0.33, 0), 0.066, 0.068, 14), ((bx, 0.25, 0), 0.062, 0.064, 14),
                            ((bx, 0.14, 0.004), 0.056, 0.06, 14), ((bx, 0.06, 0.01), 0.06, 0.07, 14)],
                   M['leatherD'], cap_start=True, cap_end=True), w_shin)

@@ -238,7 +238,8 @@ export function setupChapterOne(saga: SagaSystem): void {
   const fenhouse = saga.rooms.get('fenhouse')!;
 
   /* ---------------- signs & lore ---------------- */
-  sign(saga, 'sign_town', 12.5, 24.5, Math.PI / 2, 'Sign', ['BRACKENFORD. Market town of the river crossing. Founded long enough ago that nobody remembers when.']);
+  // at the west gate by the guard (it used to sit so far out it landed in the starting overlook)
+  sign(saga, 'sign_town', 32.2, 16.6, Math.PI / 2, 'Sign', ['BRACKENFORD. Market town of the river crossing. Founded long enough ago that nobody remembers when.']);
   sign(saga, 'sign_quarry', 37, 8, Math.PI, 'Sign', ['North-east: the Old Quarry. Mind the beetles.']);
   {
     const d = doorOf(TOWN.hall, 3.2);
@@ -519,9 +520,10 @@ export function setupChapterOne(saga: SagaSystem): void {
     id: 'fen_town',
     name: 'Fen',
     look: LOOKS.fen,
-    x: 15.6,
-    z: 26.5,
-    yaw: Math.PI / 2,
+    // loitering just inside the west gate
+    x: 33.4,
+    z: 22.4,
+    yaw: -Math.PI / 2,
     shown: () => !F.met_fen,
     talk: () => ({
       lines: [

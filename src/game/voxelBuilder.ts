@@ -555,8 +555,8 @@ export function buildWrenHero(mats: MaterialLibrary): HeroRig {
   };
 
   // Articulated legs with cuffed ranger boots, knee pads & toe caps
-  const legL = grp(-0.13, 0.82, 0, body);
-  const legR = grp(0.13, 0.82, 0, body);
+  const legL = grp(-0.095, 0.82, 0, body);
+  const legR = grp(0.095, 0.82, 0, body);
   const shinL = grp(0, -0.38, 0, legL);
   const shinR = grp(0, -0.38, 0, legR);
 
