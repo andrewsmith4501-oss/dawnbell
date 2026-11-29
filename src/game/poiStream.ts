@@ -1,12 +1,14 @@
 // Builds the hamlets, farms, ruins and camps of the wide world when the player comes near, and
 // takes them down again when the player is far away.
 import * as THREE from 'three';
-import { POIS, landNameNear, type Poi } from './poiLayout';
+import { DISTRICT_ZONES, POIS, landNameNear, type Poi } from './poiLayout';
 import { LANDMARKS, getTerrainHeight, hash2 } from './math';
 import {
   addVoxelBox,
   buildCampfire,
   buildCottage,
+  buildGrandFountain,
+  buildMarketStall,
   buildMonsterWatchtower,
   buildNpcVillager,
   buildPastureSheep,
@@ -18,13 +20,14 @@ import {
   type MaterialLibrary,
 } from './voxelBuilder';
 import type { SolidCollider } from './collision';
+import { mergeStatic } from './mergeStatic';
 import type { WorldData, ChestProp, NpcProp, SignProp, CampfireProp } from './world';
 import type { EnemyKind, EnemySpawnSpec } from './enemies';
 import type { DialogueLine } from './story';
 
 // Hamlets, farms, ruins and camps show on the map and give their names to the region banner
 for (const p of POIS) {
-  if (p.kind === 'street') continue;
+  if (p.kind === 'street' || p.kind === 'district') continue;
   LANDMARKS.push({
     id: p.id,
     name: p.name,
@@ -53,6 +56,41 @@ const CHATTER: string[] = [
   'I found an old coin in the ruins once. Spent it on cheese. No regrets.',
   'When the wind comes down from the Frostrise Peaks, you can hear something like singing.',
   'The forests between here and the next town are thick. Follow the road, or follow the birds.',
+];
+/** What townsfolk in the outer quarters of each big town talk about */
+const TOWN_TALK: Record<string, string[]> = {
+  brackenford: [
+    'Brackenford used to stop at the old walls. Now the lanes run halfway to the hills, and my walk to the baker takes a quarter hour.',
+    'Market day is every day in the square out here. Captain Venn says it keeps the young ones out of trouble.',
+    'If you are lost, follow the lamps inward. Every lane leads back to the Keep eventually.',
+    'The chapel bell went quiet the week the envoy came. We all noticed. Nobody says so.',
+    'My cousin keeps bees behind the cooper\'s. Best honey this side of the river.',
+  ],
+  highcrown: [
+    'Highcrown was built for a king, so everything out here is built for the people who serve him.',
+    'Keep your voice down near the Crown Guard. They write things in little books.',
+    'They say the princess has been at work on a project in the castle for years. Nobody I know has seen her come out.',
+    'The upper lanes have the slate roofs. Down here we make do with what the rain leaves us.',
+    'A good cobbler in Highcrown can retire rich. A bad one can retire to the Fen.',
+  ],
+  coast: [
+    'Every house out here has a net drying somewhere. Mind your feet.',
+    'When the Light goes dark, the whole quarter goes down to the docks to listen for the boats.',
+    'Gulls will steal anything that is not nailed down. They have tried the nails.',
+    'Salt gets into everything here. The bread, the beds, the gossip.',
+  ],
+  desert: [
+    'Out here we build thick walls and small windows. The sun is a very patient thief.',
+    'The bazaar opens at dusk. Before that, only lizards and fools go walking.',
+    'My grandmother says the old pyramid hums at night. My grandmother says a lot of things.',
+    'Water is worth more than gold in the outer lanes. Do not tell the merchants I said so.',
+  ],
+};
+const DISTRICT_LOOK: Array<{ walls: string[]; roofs: string[] }> = [
+  { walls: ['#efe3c8', '#f2dcc0', '#e8dcc8'], roofs: ['#b8483a', '#3a6a9a', '#5a8a3a', '#8a5a3a', '#a8743a', '#6a4a8a'] },
+  { walls: ['#e8d0a0', '#eccc94', '#dcc090'], roofs: ['#c89a5a', '#b8844a', '#d8aa6a'] },
+  { walls: ['#d6d0c4', '#c8c4bc', '#ddd6c8'], roofs: ['#4a5868', '#6a3a3a', '#3a4a5a', '#5a5a62'] },
+  { walls: ['#f4f2ec', '#e8eef0', '#f0ece2'], roofs: ['#3a6a9a', '#2a5a7a', '#5a8aa8', '#a84a3a'] },
 ];
 const PEOPLE = ['Ada', 'Bram', 'Cora', 'Dunstan', 'Effie', 'Fennick', 'Gwen', 'Hob', 'Ilse', 'Jory', 'Kit', 'Lettie', 'Morwen', 'Ned', 'Orla', 'Pell', 'Quill', 'Rosamund', 'Tam', 'Ulla', 'Vesper', 'Wilf'];
 
@@ -102,8 +140,11 @@ export class PoiStreamer {
   /** Circles the flora should keep out of. */
   static footprints(): Array<{ x: number; z: number; r: number }> {
     const out: Array<{ x: number; z: number; r: number }> = [];
+    // No wild trees inside the towns' outer quarters
+    for (const z of DISTRICT_ZONES) out.push({ x: z.x, z: z.z, r: z.r1 - 6 });
     for (const p of POIS) {
-      if (p.houses) for (const h of p.houses) out.push({ x: h.x, z: h.z, r: Math.max(h.w, h.d) * 0.6 + 1.5 });
+      if (p.plaza) out.push({ x: p.plaza.x, z: p.plaza.z, r: p.plaza.size * 0.75 });
+      if (p.houses) for (const h of p.houses) out.push({ x: h.x, z: h.z, r: Math.max(h.w, h.d) * 0.6 + (p.kind === 'district' ? 4 : 1.5) });
       else out.push({ x: p.x, z: p.z, r: p.r + (p.kind === 'hamlet' ? 4 : 2) });
     }
     return out;
@@ -179,6 +220,9 @@ export class PoiStreamer {
     const b = this.built.get(id);
     if (!b) return;
     this.host.scene.remove(b.group);
+    b.group.traverse((o) => {
+      if (o.name === 'merged') (o as THREE.Mesh).geometry.dispose();
+    });
     const w = this.host.world;
     const rm = <T>(arr: T[], items: T[]) => {
       for (const it of items) {
@@ -205,7 +249,13 @@ export class PoiStreamer {
     else if (p.kind === 'farm') this.buildFarm(p, b);
     else if (p.kind === 'ruin') this.buildRuin(p, b);
     else if (p.kind === 'street') this.buildStreet(p, b);
+    else if (p.kind === 'district') this.buildDistrict(p, b);
     else this.buildCamp(p, b);
+    const keep: THREE.Object3D[] = [...b.sails];
+    for (const n of b.npcs) keep.push(n.group);
+    for (const c of b.chests) keep.push(c.group);
+    for (const f of b.fires) keep.push(f.flame1, f.flame2);
+    mergeStatic(b.group, keep);
     this.host.scene.add(b.group);
     const w = this.host.world;
     w.colliders.push(...b.colliders);
@@ -233,13 +283,13 @@ export class PoiStreamer {
     b.colliders.push({ id, kind: 'cylinder', x, z, minY: y - 0.3, maxY: y + h, halfX: r, halfZ: r, blocksCamera: false, climbable: false, active: true });
   }
 
-  private cottage(b: Built, x: number, z: number, rot: number, w: number, d: number, roof: string, wall?: string): void {
-    const g = buildCottage(this.host.mats, { w, d, roofColor: roof, wallColor: wall, hasChimney: hash2(x | 0, z | 0) > 0.4 });
+  private cottage(b: Built, x: number, z: number, rot: number, w: number, d: number, roof: string, wall?: string, tall = false): void {
+    const g = buildCottage(this.host.mats, { w, d, roofColor: roof, wallColor: wall, hasChimney: hash2(x | 0, z | 0) > 0.4, tall });
     const y = this.place(b, g, x, z, rot);
-    this.box(b, x, z, w * 0.5 + 0.24, d * 0.5 + 0.28, rot, y, 4.6, `poi_house_${x | 0}_${z | 0}`);
+    this.box(b, x, z, w * 0.5 + 0.24, d * 0.5 + 0.28, rot, y, tall ? 7.2 : 4.6, `poi_house_${x | 0}_${z | 0}`);
   }
 
-  private villager(b: Built, x: number, z: number, yaw: number, seed: number): void {
+  private villager(b: Built, x: number, z: number, yaw: number, seed: number, special?: string): void {
     const roles = ['herbalist', 'merchant', 'blacksmith', 'prospector'] as const;
     const g = buildNpcVillager(this.host.mats, roles[seed % roles.length]);
     const y = this.place(b, g, x, z, yaw);
@@ -247,8 +297,15 @@ export class PoiStreamer {
     const l1 = CHATTER[Math.floor(hash2(seed, 22) * CHATTER.length)];
     const l2 = CHATTER[Math.floor(hash2(seed, 23) * CHATTER.length)];
     const where = b.poi.name;
-    const lines: DialogueLine[] = [{ speaker: name, text: `Welcome to ${where}, out in ${landNameNear(b.poi.x, b.poi.z)}.` }, { speaker: name, text: l1 }];
-    if (l2 !== l1) lines.push({ speaker: name, text: l2 });
+    const town = b.poi.kind === 'district';
+    const talk = town ? TOWN_TALK[b.poi.townId ?? ''] ?? CHATTER : CHATTER;
+    const t1 = special ?? talk[Math.floor(hash2(seed, 22) * talk.length)];
+    const t2 = talk[Math.floor(hash2(seed, 23) * talk.length)];
+    const lines: DialogueLine[] = [
+      { speaker: name, text: town ? `Welcome to the outer lanes of ${where}.` : `Welcome to ${where}, out in ${landNameNear(b.poi.x, b.poi.z)}.` },
+      { speaker: name, text: town ? t1 : l1 },
+    ];
+    if (town ? t2 !== t1 : l2 !== l1) lines.push({ speaker: name, text: town ? t2 : l2 });
     b.npcs.push({ id: `poi_npc_${seed}`, name, role: 'local', x, y, z, baseYaw: yaw, group: g, lines } as NpcProp);
     this.cyl(b, x, z, 0.5, y, 1.9, `poi_npc_${seed}`);
   }
@@ -399,6 +456,144 @@ export class PoiStreamer {
     p.houses!.forEach((h, i) => this.cottage(b, h.x, h.z, h.rot, h.w, h.d, roofs[(p.seed + i) % roofs.length], wall));
     for (const l of p.lamps ?? []) this.lantern(b, l.x, l.z);
     if (p.houses!.length > 3) this.villager(b, p.houses![1].x + Math.sin(p.houses![1].rot) * 4, p.houses![1].z + Math.cos(p.houses![1].rot) * 4, p.houses![1].rot, p.seed * 7);
+  }
+
+  private buildDistrict(p: Poi, b: Built): void {
+    const m = this.host.mats;
+    const look = DISTRICT_LOOK[p.variant] ?? DISTRICT_LOOK[0];
+    const wood = m.getMat('#7a4e2a', { bump: 'wood', pattern: 'wood' });
+    const woodD = m.getMat('#5a391e', { bump: 'wood', pattern: 'wood' });
+    const iron = m.getMat('#3c424e', { roughness: 0.38, metalness: 0.78 });
+    const soil = m.getMat('#6e4a2c', { roughness: 0.95 });
+    const leaf = m.getMat('#4ca840', { roughness: 0.86 });
+    const flowers = ['#f06464', '#ffd854', '#b878f0', '#f0a0c8'].map((c) => m.getMat(c, { roughness: 0.7 }));
+    const cloth = ['#f6eedc', '#d8e4f0', '#e8c0b0', '#c8dcb8'].map((c) => m.getMat(c, { roughness: 0.84, pattern: 'cloth' }));
+    p.houses!.forEach((h, i) => {
+      const hs = (h.x * 13.1 + h.z * 7.7) | 0;
+      const wall = look.walls[Math.floor(hash2(hs, 1) * look.walls.length)];
+      const roof = look.roofs[Math.floor(hash2(hs, 2) * look.roofs.length)];
+      this.cottage(b, h.x, h.z, h.rot, h.w, h.d, roof, wall, h.tall);
+      // Things in the yard behind (and beside) each house
+      const fx = Math.sin(h.rot);
+      const fz = Math.cos(h.rot);
+      const rx = Math.cos(h.rot);
+      const rz = -Math.sin(h.rot);
+      const back = h.d / 2 + 2.6;
+      const yx = h.x - fx * back;
+      const yz = h.z - fz * back;
+      const g = new THREE.Group();
+      if (h.yard === 1) {
+        // Vegetable beds with a little fence
+        for (let r = 0; r < 3; r++) {
+          addVoxelBox(g, h.w * 0.7, 0.16, 0.7, soil, 0, 0.06, -0.9 + r * 0.9, false, true);
+          for (let k = 0; k < 4; k++) addVoxelBox(g, 0.42, 0.36, 0.42, r === 1 ? flowers[1] : leaf, -h.w * 0.3 + k * (h.w * 0.2), 0.3, -0.9 + r * 0.9, false, true);
+        }
+        for (const sx of [-1, 1]) addVoxelBox(g, 0.12, 0.7, 3.2, wood, sx * (h.w * 0.42), 0.35, 0);
+      } else if (h.yard === 2) {
+        // Crates, barrels and a handcart
+        addVoxelBox(g, 0.9, 0.9, 0.9, wood, -h.w * 0.25, 0.45, 0);
+        addVoxelBox(g, 0.7, 0.7, 0.7, woodD, -h.w * 0.25 + 0.2, 1.25, 0.1);
+        addVoxelBox(g, 0.66, 0.9, 0.66, woodD, h.w * 0.1, 0.45, 0.4);
+        addVoxelBox(g, 0.7, 0.08, 0.7, iron, h.w * 0.1, 0.7, 0.4);
+        addVoxelBox(g, 1.8, 0.5, 1.1, wood, h.w * 0.3, 0.75, -0.3);
+        addVoxelBox(g, 0.16, 0.9, 0.9, woodD, h.w * 0.3 - 0.95, 0.45, -0.3);
+        addVoxelBox(g, 1.4, 0.1, 0.1, wood, h.w * 0.3 + 1.4, 0.85, -0.3);
+      } else if (h.yard === 3) {
+        // Washing line and a flower bed
+        for (const sx of [-1, 1]) addVoxelBox(g, 0.12, 2.0, 0.12, wood, sx * (h.w * 0.38), 1.0, 0);
+        addVoxelBox(g, h.w * 0.76, 0.04, 0.04, iron, 0, 1.9, 0, false);
+        for (let k = 0; k < 3; k++) addVoxelBox(g, 0.7, 0.8, 0.05, cloth[(hs + k) % cloth.length], -h.w * 0.22 + k * h.w * 0.22, 1.45, 0, false);
+        addVoxelBox(g, h.w * 0.8, 0.2, 0.6, soil, 0, 0.08, 1.0, false, true);
+        for (let k = 0; k < 5; k++) addVoxelBox(g, 0.24, 0.3, 0.24, flowers[(hs + k) % flowers.length], -h.w * 0.32 + k * h.w * 0.16, 0.3, 1.0, false);
+      }
+      if (h.yard) this.place(b, g, yx, yz, h.rot, getTerrainHeight(yx, yz) + 0.02);
+      // A planter by some front doors
+      if (hash2(hs, 3) < 0.5) {
+        const pl = new THREE.Group();
+        addVoxelBox(pl, 0.6, 0.45, 0.6, woodD, 0, 0.22, 0);
+        addVoxelBox(pl, 0.5, 0.3, 0.5, flowers[hs % flowers.length], 0, 0.55, 0, false);
+        this.place(b, pl, h.x + fx * (h.d / 2 + 0.9) + rx * 1.4, h.z + fz * (h.d / 2 + 0.9) + rz * 1.4, h.rot);
+      }
+      // Now and then someone stands at their door
+      if (hash2(hs, 4) < 0.12) this.villager(b, h.x + fx * (h.d / 2 + 2.2) - rx * 1.6, h.z + fz * (h.d / 2 + 2.2) - rz * 1.6, h.rot, hs + i);
+    });
+    for (const l of p.lamps ?? []) this.lantern(b, l.x, l.z);
+    if (p.plaza) this.buildPlaza(p, b);
+  }
+
+  /** A paved market square with a fountain, stalls, benches and townsfolk. */
+  private buildPlaza(p: Poi, b: Built): void {
+    const m = this.host.mats;
+    const q = p.plaza!;
+    const y = getTerrainHeight(q.x, q.z);
+    const stone = m.getMat(p.variant === 1 ? '#d8c090' : '#a8a49a', { roughness: 0.9, bump: 'stone', pattern: 'stone' });
+    const stoneL = m.getMat(p.variant === 1 ? '#e6d0a4' : '#bcb8ae', { roughness: 0.9, bump: 'stone', pattern: 'stone' });
+    const wood = m.getMat('#7a4e2a', { bump: 'wood', pattern: 'wood' });
+    const pave = new THREE.Group();
+    const n = 6;
+    const tile = q.size / n;
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) addVoxelBox(pave, tile - 0.06, 0.22, tile - 0.06, (i + j) % 2 ? stone : stoneL, -q.size / 2 + tile * (i + 0.5), 0.02, -q.size / 2 + tile * (j + 0.5), false, true);
+    this.place(b, pave, q.x, q.z, q.rot, y);
+    const fountain = buildGrandFountain(m);
+    this.place(b, fountain, q.x, q.z, q.rot, y + 0.1);
+    b.colliders.push({ id: `poi_fountain_${p.id}`, kind: 'box', x: q.x, z: q.z, minY: y - 0.3, maxY: y + 1.5, halfX: 2.75, halfZ: 2.75, rotY: q.rot, blocksCamera: false, climbable: false, active: true });
+    const ca = Math.cos(q.rot);
+    const sa = Math.sin(q.rot);
+    const at = (lx: number, lz: number): [number, number] => [q.x + lx * ca + lz * sa, q.z - lx * sa + lz * ca];
+    const awnings = ['#d64838', '#3a7ac8', '#e8a030', '#4aa858', '#9a58c8', '#e86890'];
+    const r = q.size / 2 - 3.2;
+    const spots: Array<[number, number, number]> = [
+      [-r * 0.5, -r, 0],
+      [r * 0.5, -r, 0],
+      [r, -r * 0.3, -Math.PI / 2],
+      [r, r * 0.4, -Math.PI / 2],
+      [-r, -r * 0.3, Math.PI / 2],
+      [-r, r * 0.4, Math.PI / 2],
+    ];
+    spots.forEach(([lx, lz, rr], i) => {
+      const [sx, sz] = at(lx, lz);
+      const st = buildMarketStall(m, awnings[(p.seed + i) % awnings.length]);
+      this.place(b, st, sx, sz, q.rot + rr, y + 0.12);
+      this.box(b, sx, sz, 1.35, 0.7, q.rot + rr, y, 2.4, `poi_stall_${p.id}_${i}`);
+    });
+    // Benches facing the fountain
+    for (const [lx, lz, rr] of [
+      [-6, 5.5, Math.PI],
+      [6, 5.5, Math.PI],
+      [0, -6.5, 0],
+    ] as Array<[number, number, number]>) {
+      const [bx, bz] = at(lx, lz);
+      const g = new THREE.Group();
+      addVoxelBox(g, 2.2, 0.14, 0.6, wood, 0, 0.5, 0);
+      addVoxelBox(g, 2.2, 0.5, 0.12, wood, 0, 0.82, -0.28);
+      for (const s of [-1, 1]) addVoxelBox(g, 0.14, 0.5, 0.5, wood, s * 0.95, 0.25, 0);
+      this.place(b, g, bx, bz, q.rot + rr, y + 0.12);
+    }
+    for (const [lx, lz] of [
+      [-q.size / 2 + 1, -q.size / 2 + 1],
+      [q.size / 2 - 1, -q.size / 2 + 1],
+      [q.size / 2 - 1, q.size / 2 - 1],
+      [-q.size / 2 + 1, q.size / 2 - 1],
+    ]) {
+      const [lmx, lmz] = at(lx, lz);
+      this.lantern(b, lmx, lmz);
+    }
+    // Notice board
+    {
+      const [sx, sz] = at(0, q.size / 2 - 1.2);
+      const sg = buildSignpost(m);
+      const sy = this.place(b, sg, sx, sz, q.rot);
+      const town = p.name;
+      b.signs.push({ id: `poi_sign_${p.id}`, x: sx, y: sy, z: sz, title: `${town} Market`, text: `${town} Market Square. Fair weights, fair prices. By order of the Warden, no bells may be bought or sold.` });
+      this.cyl(b, sx, sz, 0.3, sy, 1.8, `poi_sign_${p.id}`);
+    }
+    // Townsfolk
+    const talk = TOWN_TALK[p.townId ?? ''] ?? CHATTER;
+    for (let i = 0; i < 5; i++) {
+      const [vx, vz] = at(Math.sin(i * 1.7 + 0.3) * 7.5, Math.cos(i * 1.7 + 0.3) * 7.5);
+      const seed = p.seed * 11 + i;
+      this.villager(b, vx, vz, q.rot + i * 1.3, seed, talk[(p.seed + i) % talk.length]);
+    }
   }
 
   private buildFarm(p: Poi, b: Built): void {

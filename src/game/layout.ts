@@ -1,6 +1,8 @@
 // The map of Gallowmark at full scale.
 //
 // Every town and area was first built on a small "design map" (about 380 m across).
+// The old starting valley is split into its landmarks (spire, Brackenford, the shrine lands,
+// the lake) so the start is no longer crowded.
 // Each region keeps its hand-built layout from that design map, but is moved out to its own
 // spot on a much larger continent (about 4.5 km across), so the land between them can be
 // filled with forests, hills, roads, hamlets and ruins.
@@ -22,7 +24,15 @@ export interface RegionDef {
 }
 
 export const REGIONS: RegionDef[] = [
-  { id: 'heart', name: 'The Whisperwood', cx: 8, cz: -4, r: 74, wx: 8, wz: -4 },
+  // The old starting valley, split into its landmarks so each has room around it
+  { id: 'spire', name: 'The Whisperwood', cx: 0, cz: 2, r: 21, wx: 0, wz: 0 },
+  { id: 'overlook', name: 'Awakening Overlook', cx: 0, cz: 45, r: 16, wx: -30, wz: 270 },
+  { id: 'brackenford', name: 'Brackenford', cx: 36, cz: 26, r: 36, wx: 520, wz: 330 },
+  { id: 'windcrest', name: 'Windcrest Bluff', cx: -42, cz: -27, r: 27, wx: -420, wz: -170 },
+  { id: 'ember', name: 'Emberstone Canyon', cx: 47, cz: -13, r: 23, wx: 400, wz: -230 },
+  { id: 'lake', name: 'Azure Mirror Lake', cx: 2, cz: -54, r: 30, wx: -20, wz: -430 },
+  { id: 'whisper', name: 'Whisperwood Camp', cx: -24, cz: 16, r: 11, wx: -260, wz: 180 },
+  { id: 'chimes', name: 'Resonance Bells', cx: -7, cz: 23, r: 9, wx: -150, wz: 110 },
   { id: 'highcrown', name: 'Highcrown', cx: -6, cz: -106, r: 26, wx: -90, wz: -780 },
   { id: 'wilds', name: 'The Ashen Wilds', cx: 32, cz: -150, r: 32, wx: 300, wz: -1430 },
   { id: 'wizard', name: "Wizards' Sea Tower", cx: -96, cz: 96, r: 40, wx: -830, wz: 880 },

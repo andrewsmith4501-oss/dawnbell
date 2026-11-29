@@ -1,10 +1,10 @@
 // Places in the wide world between the hand-built regions: hamlets along the long roads, farms
 // on the edges of the towns, old ruins, and monster camps. The layout is fixed (the same every
 // game) and is worked out once at start-up.
-import { REGIONS } from './layout';
-import { BIOME_SEEDS, WATER_Y, WORLD_ROADS, hash2, landAt, setFlatPads, worldRoadDistance, type LandKind } from './math';
+import { REGIONS, REGION_BY_ID } from './layout';
+import { BIOME_SEEDS, WATER_Y, WORLD_ROADS, addLaneSegments, hash2, landAt, regionPadHeight, setFlatPads, setTownZones, worldRoadDistance, type LandKind } from './math';
 
-export type PoiKind = 'hamlet' | 'farm' | 'ruin' | 'camp' | 'street';
+export type PoiKind = 'hamlet' | 'farm' | 'ruin' | 'camp' | 'street' | 'district';
 
 export interface Poi {
   id: string;
@@ -25,9 +25,23 @@ export interface Poi {
   roadZ?: number;
   variant: number;
   /** For streets: the houses lining the road into a town */
-  houses?: Array<{ x: number; z: number; rot: number; w: number; d: number; h: number }>;
+  houses?: Array<{ x: number; z: number; rot: number; w: number; d: number; h: number; tall?: boolean; yard?: number }>;
   lamps?: Array<{ x: number; z: number }>;
+  /** For districts: the town they belong to, its style, and an optional market square */
+  townId?: string;
+  plaza?: { x: number; z: number; rot: number; size: number };
 }
+
+/** The outer quarters of the big towns. */
+export const DISTRICTS: Array<{ id: string; depth: number; style: number; tall: number; label: string }> = [
+  { id: 'brackenford', depth: 135, style: 0, tall: 0.35, label: 'Brackenford' },
+  { id: 'highcrown', depth: 145, style: 2, tall: 0.6, label: 'Highcrown Lanes' },
+  { id: 'coast', depth: 95, style: 3, tall: 0.3, label: 'Port Gullhaven' },
+  { id: 'desert', depth: 105, style: 1, tall: 0.2, label: 'Sunscorch Bazaar Quarter' },
+];
+/** Where the big towns' outer quarters reach (for keeping other places clear of them). */
+export const DISTRICT_ZONES: Array<{ id: string; x: number; z: number; r0: number; r1: number }> = [];
+const LANES: Array<[number, number, number, number]> = [];
 
 const FIRST = ['Thistle', 'Bramble', 'Willow', 'Fern', 'Mill', 'Elder', 'Moss', 'Briar', 'Copper', 'Linden', 'Rook', 'Heather', 'Barley', 'Hazel', 'Otter', 'Sorrel', 'Tansy', 'Crake', 'Pebble', 'Marigold', 'Cinder', 'Juniper', 'Bracken', 'Lark', 'Gorse', 'Alder', 'Clover', 'Wicker', 'Hollin', 'Sedge'];
 const LAST = ['by', 'ford', 'wick', 'stead', 'ton', 'field', 'dale', 'combe', 'holt', 'mere', 'bury', 'hurst', 'ley', 'brook', 'well'];
@@ -43,6 +57,7 @@ function nameFor(seed: number): string {
 /** True if a spot is well clear of every hand-built region and its apron. */
 function clearOfRegions(x: number, z: number, extra: number): boolean {
   for (const r of REGIONS) if (Math.hypot(x - r.wx, z - r.wz) < r.r * 1.32 + extra) return false;
+  for (const d of DISTRICT_ZONES) if (Math.hypot(x - d.x, z - d.z) < d.r1 + extra * 0.6) return false;
   return true;
 }
 
@@ -71,8 +86,153 @@ function farFromPois(x: number, z: number, d: number, kinds?: PoiKind[]): boolea
   return true;
 }
 
+/** Lay out the outer quarters of the big towns: blocks of houses between lanes, and a market square. */
+function layoutDistricts(): void {
+  const CELL = 18;
+  for (const D of DISTRICTS) {
+    const T = REGION_BY_ID[D.id];
+    const R0 = T.r * 1.32 + 4;
+    const R1 = R0 + D.depth;
+    const padH = regionPadHeight(D.id);
+    DISTRICT_ZONES.push({ id: D.id, x: T.wx, z: T.wz, r0: R0, r1: R1 });
+    const ang = hash2(T.wx | 0, T.wz | 0) * (Math.PI / 2);
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const toW = (lx: number, lz: number): [number, number] => [T.wx + lx * ca - lz * sa, T.wz + lx * sa + lz * ca];
+    // The market square sits beside a road leaving town, a little way out (blocks are cells
+    // 1-2 of every 3, so a block centre is at 1.5 + 3k cells)
+    const candidates: Array<[number, number]> = [];
+    for (const road of WORLD_ROADS) {
+      for (const pts of [road, [...road].reverse()]) {
+        if (Math.hypot(pts[0][0] - T.wx, pts[0][1] - T.wz) > T.r * 1.2) continue;
+        for (const want of [R0 + 30, R0 + 50, R0 + 72]) {
+          const hit = pts.find(([px, pz]) => Math.hypot(px - T.wx, pz - T.wz) >= want);
+          if (!hit) continue;
+          const dx = hit[0] - T.wx;
+          const dz = hit[1] - T.wz;
+          const lx = dx * ca + dz * sa;
+          const lz = -dx * sa + dz * ca;
+          const bi = Math.round((lx / CELL - 1.5) / 3) * 3 + 1.5;
+          const bj = Math.round((lz / CELL - 1.5) / 3) * 3 + 1.5;
+          for (const [oi, oj] of [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]]) candidates.push([bi + oi, bj + oj]);
+        }
+      }
+    }
+    const tiles = new Map<string, { houses: NonNullable<Poi['houses']>; lamps: NonNullable<Poi['lamps']>; plaza?: Poi['plaza'] }>();
+    const laneSeen = new Set<string>();
+    const tileOf = (lx: number, lz: number) => {
+      const key = `${Math.floor(lx / (CELL * 6))},${Math.floor(lz / (CELL * 6))}`;
+      let t = tiles.get(key);
+      if (!t) tiles.set(key, (t = { houses: [], lamps: [] }));
+      return t;
+    };
+    const n = Math.ceil(R1 / CELL) + 2;
+    const okSpot = (x: number, z: number, d: number): boolean => {
+      const edge = R1 * (0.86 + 0.14 * Math.sin(Math.atan2(z - T.wz, x - T.wx) * 3 + T.wx) + 0.08 * Math.sin(Math.atan2(z - T.wz, x - T.wx) * 7));
+      if (d < R0 || d > edge) return false;
+      for (const o of REGIONS) if (o !== T && Math.hypot(x - o.wx, z - o.wz) < o.r * 1.32 + 30) return false;
+      const c = landAt(x, z);
+      if (c.ocean || c.h < WATER_Y + 1.4 || Math.abs(c.h - padH) > 7) return false;
+      return true;
+    };
+    let plazaBlock: [number, number] | null = null;
+    for (const [bi, bj] of candidates) {
+      const [x, z] = toW(bi * CELL, bj * CELL);
+      if (!okSpot(x, z, Math.hypot(x - T.wx, z - T.wz)) || worldRoadDistance(x, z) < 22) continue;
+      let corners = true;
+      for (const [ci, cj] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const [qx, qz] = toW((bi + ci) * CELL, (bj + cj) * CELL);
+        if (!okSpot(qx, qz, Math.hypot(qx - T.wx, qz - T.wz))) corners = false;
+      }
+      if (!corners) continue;
+      plazaBlock = [bi, bj];
+      tileOf(bi * CELL, bj * CELL).plaza = { x, z, rot: -ang, size: CELL * 2 - 4 };
+      break;
+    }
+    let serial = 0;
+    for (let gi = -n; gi <= n; gi++) {
+      for (let gj = -n; gj <= n; gj++) {
+        const mi = ((gi % 3) + 3) % 3;
+        const mj = ((gj % 3) + 3) % 3;
+        if (mi === 0 || mj === 0) continue; // lanes
+        if (plazaBlock && Math.abs(gi - plazaBlock[0]) < 1 && Math.abs(gj - plazaBlock[1]) < 1) continue;
+        const lx = gi * CELL;
+        const lz = gj * CELL;
+        const [x, z] = toW(lx, lz);
+        const d = Math.hypot(x - T.wx, z - T.wz);
+        if (!okSpot(x, z, d)) continue;
+        if (worldRoadDistance(x, z) < 11) continue;
+        const seed = (gi + 500) * 1000 + gj + 500 + T.wx;
+        if (hash2(seed, 3) < 0.07) continue; // the odd empty lot
+        // Face the lane on one side of the block
+        const alongX = hash2(seed, 5) < 0.5;
+        const fx = alongX ? (mi === 1 ? -1 : 1) : 0;
+        const fz = alongX ? 0 : mj === 1 ? -1 : 1;
+        const [wfx, wfz] = [fx * ca - fz * sa, fx * sa + fz * ca];
+        const w = 6 + hash2(seed, 7) * 2.6;
+        const dd = 5 + hash2(seed, 9) * 1.8;
+        const tall = hash2(seed, 11) < D.tall;
+        const t = tileOf(lx, lz);
+        t.houses.push({ x, z, rot: Math.atan2(wfx, wfz), w, d: dd, h: padH, tall, yard: Math.floor(hash2(seed, 13) * 4) });
+        // The lane in front, and a lamp on every other lot
+        const laneL: [number, number] = alongX ? [lx + fx * CELL, lz] : [lx, lz + fz * CELL];
+        const key = `${laneL[0]},${laneL[1]}`;
+        if (!laneSeen.has(key)) {
+          laneSeen.add(key);
+          const half = CELL * 0.5 + 0.5;
+          const [ax, az] = alongX ? toW(laneL[0], laneL[1] - half) : toW(laneL[0] - half, laneL[1]);
+          const [bx, bz] = alongX ? toW(laneL[0], laneL[1] + half) : toW(laneL[0] + half, laneL[1]);
+          LANES.push([ax, az, bx, bz]);
+          if (serial++ % 2 === 0) {
+            const [lmx, lmz] = toW(lx + fx * (CELL * 0.5 + 0.6) + (alongX ? 0 : CELL * 0.3), lz + fz * (CELL * 0.5 + 0.6) + (alongX ? CELL * 0.3 : 0));
+            t.lamps.push({ x: lmx, z: lmz });
+          }
+        }
+      }
+    }
+    // Lanes round the market square
+    if (plazaBlock) {
+      const [bi, bj] = plazaBlock;
+      for (const [a, b] of [
+        [-1.5, -1.5],
+        [1.5, -1.5],
+        [1.5, 1.5],
+        [-1.5, 1.5],
+      ].map((p, i, arr) => [p, arr[(i + 1) % 4]])) {
+        const [ax, az] = toW((bi + a[0]) * CELL, (bj + a[1]) * CELL);
+        const [bx, bz] = toW((bi + b[0]) * CELL, (bj + b[1]) * CELL);
+        LANES.push([ax, az, bx, bz]);
+      }
+    }
+    for (const [key, t] of tiles) {
+      if (t.houses.length === 0 && !t.plaza) continue;
+      const pts = t.houses.length ? t.houses : [{ x: t.plaza!.x, z: t.plaza!.z }];
+      const cx = pts.reduce((a, b) => a + b.x, 0) / pts.length;
+      const cz = pts.reduce((a, b) => a + b.z, 0) / pts.length;
+      POIS.push({
+        id: `district_${D.id}_${key}`,
+        kind: 'district',
+        name: D.label,
+        x: cx,
+        z: cz,
+        r: 0,
+        h: padH,
+        rot: ang,
+        seed: 7000 + POIS.length,
+        land: landAt(cx, cz).kind,
+        variant: D.style,
+        houses: t.houses,
+        lamps: t.lamps,
+        townId: D.id,
+        plaza: t.plaza,
+      });
+    }
+  }
+}
+
 function layout(): void {
   let serial = 0;
+  layoutDistricts();
   // 1. Hamlets every few hundred metres along the long roads, set back a little from the road
   WORLD_ROADS.forEach((road, ri) => {
     const cum: number[] = [0];
@@ -126,7 +286,7 @@ function layout(): void {
 
   // 0. Streets of houses along the roads leading into the towns, so each town spills out
   // past its walls
-  const TOWN_STREETS: Record<string, number> = { heart: 6, highcrown: 7, coast: 5, wizard: 4, desert: 4, quarry: 3, circle: 2, fen: 2 };
+  const TOWN_STREETS: Record<string, number> = { wizard: 4, quarry: 3, circle: 2, fen: 2, spire: 3 };
   WORLD_ROADS.forEach((road, ri) => {
     for (const fromEnd of [false, true]) {
       const pts = fromEnd ? [...road].reverse() : road;
@@ -175,13 +335,14 @@ function layout(): void {
   });
 
   // 2. Farms around the edges of the towns, so each town feels bigger than its walls
-  const towns = ['heart', 'highcrown', 'coast', 'wizard', 'circle'];
+  const towns = ['brackenford', 'spire', 'highcrown', 'coast', 'wizard', 'circle'];
   for (const id of towns) {
     const r = REGIONS.find((g) => g.id === id)!;
     let placed = 0;
-    for (let k = 0; k < 24 && placed < (id === 'heart' || id === 'highcrown' ? 5 : 3); k++) {
+    for (let k = 0; k < 24 && placed < (id === 'brackenford' || id === 'highcrown' ? 5 : 3); k++) {
       const a = hash2(k, r.wx | 0) * Math.PI * 2;
-      const dist = r.r * 1.32 + 55 + hash2(k, 77) * 90;
+      const zone = DISTRICT_ZONES.find((z) => z.id === id);
+      const dist = (zone ? zone.r1 + 30 : r.r * 1.32 + 55) + hash2(k, 77) * 90;
       const x = r.wx + Math.cos(a) * dist;
       const z = r.wz + Math.sin(a) * dist;
       if (worldRoadDistance(x, z) < 26) continue;
@@ -223,11 +384,15 @@ function layout(): void {
     }
   }
   const pads: Array<{ x: number; z: number; r: number; h: number }> = [];
+  for (const z of DISTRICT_ZONES) pads.push({ x: z.x, z: z.z, r: z.r1 - 6, h: regionPadHeight(z.id) });
   for (const p of POIS) {
+    if (p.kind === 'district') continue;
     if (p.houses) for (const hs of p.houses) pads.push({ x: hs.x, z: hs.z, r: Math.max(hs.w, hs.d) * 0.62 + 1, h: hs.h });
     else pads.push({ x: p.x, z: p.z, r: p.r, h: p.h });
   }
   setFlatPads(pads);
+  addLaneSegments(LANES);
+  setTownZones(DISTRICT_ZONES.map((z) => ({ x: z.x, z: z.z, r: z.r1, name: DISTRICTS.find((d) => d.id === z.id)!.label })));
 }
 layout();
 

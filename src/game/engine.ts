@@ -508,7 +508,7 @@ export class DawnbellEngine {
           saga: this.saga.serialize(),
           worldPos: this.lastWorldPos,
           // 2 = positions are in the full-size world (before: the small design map)
-          worldV: 2,
+          worldV: 3,
           discovered: [...this.discovered],
         })
       );
@@ -546,7 +546,9 @@ export class DawnbellEngine {
           data.px = data.worldPos.x;
           data.pz = data.worldPos.z;
         }
-        if (data.worldV !== 2 && typeof data.px === 'number' && typeof data.pz === 'number') {
+        // worldV 2 kept the old starting valley in one piece around (8, -4); it is split up now
+        const oldValley = data.worldV === 2 && typeof data.px === 'number' && Math.hypot(data.px - 8, data.pz + 4) < 98;
+        if ((data.worldV === undefined || oldValley) && typeof data.px === 'number' && typeof data.pz === 'number') {
           // Saved on the old, small map: carry the spot to where that place is now
           const w = toWorld(data.px, data.pz);
           data.px = w.x;
@@ -1142,8 +1144,9 @@ export class DawnbellEngine {
   }
 
   private resetPlayerToOverlook(): void {
-    this.px = 0;
-    this.pz = 46;
+    const start = toWorld(0, 46);
+    this.px = start.x;
+    this.pz = start.z;
     this.py = getTerrainHeight(this.px, this.pz);
     this.pvx = 0;
     this.pvy = 0;

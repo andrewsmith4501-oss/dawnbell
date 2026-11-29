@@ -1089,11 +1089,11 @@ export function buildBellShrine(
 
 export function buildCottage(
   mats: MaterialLibrary,
-  opts: { w: number; d: number; roofColor: string; wallColor?: string; hasChimney?: boolean; isSmithy?: boolean }
+  opts: { w: number; d: number; roofColor: string; wallColor?: string; hasChimney?: boolean; isSmithy?: boolean; tall?: boolean }
 ): THREE.Group {
   const g = new THREE.Group();
   const { w, d, roofColor } = opts;
-  const wallH = 2.8;
+  const wallH = opts.tall ? 5.3 : 2.8;
 
   const wall = mats.getMat(opts.wallColor ?? '#efe3c8', { roughness: 0.88, bump: 'stone', pattern: 'stone' });
   const stoneBase = mats.getMat('#8e8b82', { roughness: 0.88, bump: 'stone', pattern: 'stone' });
@@ -1167,6 +1167,15 @@ export function buildCottage(
       addWindow(sx * (w * 0.32), 1.85, frontZ + 0.02, 0);
     }
     addWindow(sx * (w / 2 + 0.02), 1.85, 0, sx > 0 ? Math.PI / 2 : -Math.PI / 2);
+    if (opts.tall) {
+      // Upper floor: three windows across the front, one each side, and a jettied beam
+      addWindow(sx * (w * 0.32), 4.3, frontZ + 0.02, 0);
+      addWindow(sx * (w / 2 + 0.02), 4.3, 0, sx > 0 ? Math.PI / 2 : -Math.PI / 2);
+    }
+  }
+  if (opts.tall) {
+    addWindow(0, 4.3, frontZ + 0.02, 0);
+    addVoxelBox(g, w + 0.3, 0.26, d + 0.3, beam, 0, 3.25, 0);
   }
 
   // Stepped shingled storybook gable roof with ridge beam & decorative gable finials
@@ -1194,9 +1203,10 @@ export function buildCottage(
   }
 
   if (opts.hasChimney || opts.isSmithy) {
-    addVoxelBox(g, 1.0, 5.1, 1.0, stoneBase, w * 0.32, 2.9, -d * 0.22);
-    addVoxelBox(g, 1.24, 0.26, 1.24, mats.getMat('#5a5854', { bump: 'stone' }), w * 0.32, 5.55, -d * 0.22);
-    addVoxelBox(g, 0.58, 0.42, 0.58, mats.getMat('#b85438', { roughness: 0.8 }), w * 0.32, 5.85, -d * 0.22); // terracotta chimney pot
+    const ch = wallH - 2.8;
+    addVoxelBox(g, 1.0, 5.1 + ch, 1.0, stoneBase, w * 0.32, 2.9 + ch / 2, -d * 0.22);
+    addVoxelBox(g, 1.24, 0.26, 1.24, mats.getMat('#5a5854', { bump: 'stone' }), w * 0.32, 5.55 + ch, -d * 0.22);
+    addVoxelBox(g, 0.58, 0.42, 0.58, mats.getMat('#b85438', { roughness: 0.8 }), w * 0.32, 5.85 + ch, -d * 0.22); // terracotta chimney pot
   }
 
   if (opts.isSmithy) {

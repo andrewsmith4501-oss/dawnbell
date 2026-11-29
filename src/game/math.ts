@@ -645,19 +645,41 @@ export function shoreRadius(theta: number): number {
 // ---- World roads --------------------------------------------------------------------------
 
 /** Long roads between regions: [regionId, designX, designZ] ends (on the region's edge). */
-const ROAD_ROUTES: Array<{ a: [string, number, number]; b: [string, number, number]; via?: Array<[number, number]> }> = [
-  { a: ['heart', -3.5, -78], b: ['highcrown', -4.5, -82], via: [[-60, -300], [-20, -560]] },
+/** Each end is a region id, with a design-map gate point, or alone to meet the region's edge. */
+type RoadEnd = [string, number, number] | [string];
+const ROAD_ROUTES: Array<{ a: RoadEnd; b: RoadEnd; via?: Array<[number, number]> }> = [
+  // Paths joining the landmarks of the old starting valley
+  { a: ['spire'], b: ['overlook'] },
+  { a: ['spire'], b: ['brackenford'], via: [[250, 150]] },
+  { a: ['spire'], b: ['lake'] },
+  { a: ['spire'], b: ['windcrest'], via: [[-210, -60]] },
+  { a: ['spire'], b: ['chimes'] },
+  { a: ['chimes'], b: ['whisper'] },
+  { a: ['brackenford'], b: ['ember'], via: [[480, 40]] },
+  // The long roads
+  { a: ['lake', -3.5, -78], b: ['highcrown', -4.5, -82], via: [[-60, -620]] },
   { a: ['highcrown', 10, -126], b: ['wilds', 16, -130], via: [[60, -1000], [180, -1240]] },
-  { a: ['heart', 67, 41], b: ['desert', 72, 46], via: [[300, 230], [640, 470]] },
-  { a: ['heart', 80, -18], b: ['quarry', 86, -21], via: [[330, -120], [560, -260]] },
+  { a: ['brackenford', 67, 41], b: ['desert', 72, 46], via: [[720, 500]] },
+  { a: ['ember'], b: ['quarry', 86, -21], via: [[560, -270]] },
   { a: ['quarry', 128, -26], b: ['coast', 132, -6], via: [[980, -200], [1250, -60]] },
-  { a: ['heart', -64, 9], b: ['circle', -70, 8], via: [[-260, 40]] },
+  { a: ['whisper'], b: ['circle', -70, 8], via: [[-400, 140]] },
   { a: ['circle', -87, -8], b: ['fen', -97.5, -50], via: [[-640, -260], [-740, -480]] },
-  { a: ['heart', -35, 58], b: ['wizard', -66, 73.5], via: [[-250, 330], [-560, 640]] },
+  { a: ['overlook'], b: ['wizard', -66, 73.5], via: [[-300, 520], [-560, 700]] },
   { a: ['circle', -98, 4], b: ['frost', -112, -18], via: [[-820, 0], [-1030, -180]] },
   { a: ['highcrown', -28, -104], b: ['fen', -76, -78], via: [[-330, -800], [-560, -760]] },
   { a: ['desert', 138, 52], b: ['coast', 150, 24], via: [[1240, 520], [1420, 260]] },
+  { a: ['windcrest'], b: ['circle', -78, -4] },
 ];
+
+/** Where a road meets a region: its gate point, or the edge of the region facing `toward`. */
+function roadEnd(e: RoadEnd, toward: [number, number]): [number, number] {
+  const r = REGION_BY_ID[e[0]];
+  if (e.length === 3) return [e[1] + r.wx - r.cx, e[2] + r.wz - r.cz];
+  const dx = toward[0] - r.wx;
+  const dz = toward[1] - r.wz;
+  const len = Math.hypot(dx, dz) || 1;
+  return [r.wx + (dx / len) * r.r * 0.82, r.wz + (dz / len) * r.r * 0.82];
+}
 
 export const WORLD_ROADS: Array<Array<[number, number]>> = [];
 const ROAD_SEGS: Array<[number, number, number, number]> = [];
@@ -670,8 +692,10 @@ function buildRoads(): void {
     const rt = ROAD_ROUTES[ri];
     const ra = REGION_BY_ID[rt.a[0]];
     const rb = REGION_BY_ID[rt.b[0]];
-    const A: [number, number] = [rt.a[1] + ra.wx - ra.cx, rt.a[2] + ra.wz - ra.cz];
-    const B: [number, number] = [rt.b[1] + rb.wx - rb.cx, rt.b[2] + rb.wz - rb.cz];
+    const firstVia = rt.via?.[0] ?? [rb.wx, rb.wz];
+    const lastVia = rt.via?.[rt.via.length - 1] ?? [ra.wx, ra.wz];
+    const A = roadEnd(rt.a, firstVia);
+    const B = roadEnd(rt.b, lastVia);
     const ctrl: Array<[number, number]> = [A, ...(rt.via ?? []), B];
     const pts: Array<[number, number]> = [];
     for (let k = 0; k < ctrl.length - 1; k++) {
@@ -698,8 +722,12 @@ function buildRoads(): void {
       ROAD_SEGS.push([pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]]);
     }
   }
+  for (let si = 0; si < ROAD_SEGS.length; si++) indexRoadSeg(si);
+}
+
+function indexRoadSeg(si: number): void {
   const pad = 8;
-  for (let si = 0; si < ROAD_SEGS.length; si++) {
+  {
     const [ax, az, bx, bz] = ROAD_SEGS[si];
     const cx0 = Math.floor((Math.min(ax, bx) - pad) / ROAD_CELL);
     const cx1 = Math.floor((Math.max(ax, bx) + pad) / ROAD_CELL);
@@ -716,6 +744,14 @@ function buildRoads(): void {
   }
 }
 buildRoads();
+
+/** Town lanes: paved like roads, but not drawn on the map as long roads. Call at start-up. */
+export function addLaneSegments(segs: Array<[number, number, number, number]>): void {
+  for (const sg of segs) {
+    ROAD_SEGS.push(sg);
+    indexRoadSeg(ROAD_SEGS.length - 1);
+  }
+}
 
 /** Distance to the nearest wide-world road (999 when none is close). */
 export function worldRoadDistance(x: number, z: number): number {
@@ -742,6 +778,8 @@ export interface FlatPad {
   z: number;
   r: number;
   h: number;
+  /** How far the levelling fades out past r (set by setFlatPads) */
+  fall?: number;
 }
 const PAD_CELL = 128;
 const padGrid = new Map<number, FlatPad[]>();
@@ -749,7 +787,8 @@ const padGrid = new Map<number, FlatPad[]>();
 export function setFlatPads(pads: FlatPad[]): void {
   padGrid.clear();
   for (const pd of pads) {
-    const reach = pd.r + 18;
+    pd.fall = pd.r > 60 ? pd.r * 0.3 : 18;
+    const reach = pd.r + pd.fall;
     for (let cx = Math.floor((pd.x - reach) / PAD_CELL); cx <= Math.floor((pd.x + reach) / PAD_CELL); cx++)
       for (let cz = Math.floor((pd.z - reach) / PAD_CELL); cz <= Math.floor((pd.z + reach) / PAD_CELL); cz++) {
         const key = cellKey(cx, cz);
@@ -780,7 +819,14 @@ const BLEND = 230;
 const REGION_APRON = 190;
 /** Ground height each region's apron settles to (about the height of the region's own edge) */
 const REGION_PAD: Record<string, number> = {
-  heart: 3.2,
+  spire: 3.4,
+  overlook: 4.5,
+  brackenford: 2.2,
+  windcrest: 3.6,
+  ember: 3.6,
+  lake: 2.4,
+  whisper: 2.6,
+  chimes: 2.4,
   highcrown: 3.2,
   wilds: 3,
   wizard: 1.6,
@@ -791,6 +837,11 @@ const REGION_PAD: Record<string, number> = {
   frost: 19,
   fen: 0.6,
 };
+
+/** The ground height the land settles to around a region. */
+export function regionPadHeight(id: string): number {
+  return REGION_PAD[id] ?? 3;
+}
 
 function sampleLand(x: number, z: number, out: LandSample): LandSample {
   // Warp so biome borders wander instead of making straight lines
@@ -871,7 +922,8 @@ function sampleLand(x: number, z: number, out: LandSample): LandSample {
     for (let i = 0; i < pads.length; i++) {
       const pd = pads[i];
       const d = Math.hypot(x - pd.x, z - pd.z);
-      if (d < pd.r + 18) h = lerp(h, pd.h, 1 - smoothstep(pd.r, pd.r + 18, d));
+      const fall = pd.fall ?? 18;
+      if (d < pd.r + fall) h = lerp(h, pd.h, 1 - smoothstep(pd.r, pd.r + fall, d));
     }
   }
 
@@ -974,6 +1026,13 @@ export const LANDMARKS: Landmark[] = DESIGN_LANDMARKS.map((lm) => {
   return { ...lm, x: p.x, z: p.z };
 });
 
+const TOWN_ZONES: Array<{ x: number; z: number; r: number; name: string }> = [];
+/** The outer quarters of the big towns, so the banner names the town there. */
+export function setTownZones(zones: Array<{ x: number; z: number; r: number; name: string }>): void {
+  TOWN_ZONES.length = 0;
+  TOWN_ZONES.push(...zones);
+}
+
 export function getRegionName(x: number, z: number): string {
   if (x > POCKET_X) return pocketNameFn ? pocketNameFn(x, z) : 'Indoors';
   for (let i = 0; i < LANDMARKS.length; i++) {
@@ -982,6 +1041,7 @@ export function getRegionName(x: number, z: number): string {
   }
   const reg = worldRegion(x, z);
   if (reg && regionWeight(reg, x, z) > 0.5) return designRegionName(x - reg.wx + reg.cx, z - reg.wz + reg.cz);
+  for (const t of TOWN_ZONES) if (Math.hypot(x - t.x, z - t.z) < t.r) return t.name;
   const s = sampleLand(x, z, _ls);
   if (s.ocean) return 'The Open Sea';
   if (s.h < WATER_Y) return 'A Quiet Lake';
