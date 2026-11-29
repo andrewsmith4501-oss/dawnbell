@@ -231,6 +231,18 @@ export interface PickupProp {
   phase: number;
 }
 
+/** Anything streamed into the world that the player can use with the interact button. */
+export interface WorldAction {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  /** The prompt text, or null when there is nothing to do right now */
+  label: () => string | null;
+  act: () => void;
+}
+
 export interface SignProp {
   id: string;
   x: number;
@@ -374,6 +386,7 @@ export interface WorldData {
   updrafts: UpdraftZone[];
   pickups: PickupProp[];
   signs: SignProp[];
+  actions: WorldAction[];
   npcs: NpcProp[];
   whisperSecrets: WhisperSecretProp[];
   birds: SkyBirdProp[];
@@ -3079,6 +3092,7 @@ export function buildOpenWorld(mats: MaterialLibrary): WorldData {
     barrels,
     updrafts,
     pickups,
+    actions: [],
     signs,
     npcs,
     whisperSecrets,

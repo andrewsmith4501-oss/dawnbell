@@ -10,6 +10,7 @@ import {
   getTerrainHeight,
   getTerrainNormal,
   getRegionName,
+  getRoadFactor,
   inPocket,
   POCKET_X,
 } from './math';
@@ -168,6 +169,9 @@ export interface HudSnapshot {
   chapterRoman: string;
   chapterTitle: string;
   activeObjective: string;
+  /** Where the current objective is in the world, for the map marker (null indoors or when unknown) */
+  questTarget: { x: number; z: number; name: string; dist: number } | null;
+  wardenStones: { read: number; total: number };
   sideQuests: SideQuestState;
   puzzles: PuzzleState;
   dawnLampUnlocked: boolean;
@@ -336,6 +340,7 @@ export class DawnbellEngine {
   private sagaDesignColliders: SolidCollider[] = [];
   private sagaColliderMirrors = new Map<SolidCollider, { m: SolidCollider; dx: number; dz: number }>();
   private lastDryPos = { x: 0, z: 46 };
+  private roadTipShown = false;
   /** Hamlets the player has walked into (warp points) */
   private discovered = new Set<string>();
   private discoverTimer = 0;
@@ -850,10 +855,19 @@ export class DawnbellEngine {
       spawnEnemy: (spec) => this.enemies.spawn(spec),
       removeEnemies: (tag) => this.enemies.removeTagged(tag),
       campCleared: (id) => this.enemies.isCampCleared(id),
+      inv: () => this.inv,
+      say: (lines, after) => this.enqueueDialogue(lines, after),
+      choose: (speaker, text, options) => this.presentChoice(speaker, text, options),
+      toast: (text, dur) => this.showToast(text, dur ?? 2.6),
+      reward: (r) => this.grantReward(r),
+      particles: (x, y, z, color, count) => this.spawnParticles(x, y, z, color, count, 4),
+      chime: () => this.audio.playPickup(),
+      save: () => this.saveProgress(),
     });
     // Build the land around the start so the first frame isn't bare
-    this.terrain.update(0, 30, 350);
-    this.flora.update(0, 30, 250);
+    const startW = toWorld(0, 46);
+    this.terrain.update(startW.x, startW.z, 350);
+    this.flora.update(startW.x, startW.z, 250);
     this.stasisHomePositions = this.world.stasisBoulders.map((sb) => ({
       id: sb.id,
       x: sb.x,
@@ -971,6 +985,27 @@ export class DawnbellEngine {
     setupChapterFour(this.saga);
     setupChronicle(this.saga);
     this.syncSagaToWorld();
+  }
+
+  /** Marks, arrows, apples or a Heartstone from the wide world (bounties, stones, traders). */
+  private grantReward(r: { marks?: number; arrows?: number; apples?: number; heart?: boolean }): void {
+    this.inv.marks += r.marks ?? 0;
+    this.inv.arrows += r.arrows ?? 0;
+    this.inv.apples += r.apples ?? 0;
+    if (r.heart) {
+      this.inv.maxHp += 2;
+      this.inv.hp = this.inv.maxHp;
+    }
+    this.audio.playChestOpen();
+    this.emitHud();
+  }
+
+  private questTargetWorld(): HudSnapshot['questTarget'] {
+    if (inPocket(this.px)) return null;
+    const t = this.saga?.targetFn();
+    if (!t || t.x > POCKET_X) return null;
+    const w = toWorld(t.x, t.z);
+    return { x: w.x, z: w.z, name: t.name, dist: Math.hypot(w.x - this.px, w.z - this.pz) };
   }
 
   /** The player's position on the design map, or far away when out in the wide world. */
@@ -2187,7 +2222,13 @@ export class DawnbellEngine {
     }
 
     const sprinting = !this.shieldSurfing && inp.sprintHeld && wishMag > 0.15 && this.grounded && !this.isAiming && !this.isShielding && !this.stamina.exhausted && !this.swimming;
-    const baseSpeed = this.swimming
+    // Roads carry you: a quicker pace, and sprinting along them costs no stamina
+    const onRoad = this.grounded && !this.swimming && !inPocket(this.px) && getRoadFactor(this.px, this.pz) > 0.45;
+    if (onRoad && sprinting && !this.roadTipShown) {
+      this.roadTipShown = true;
+      this.showToast('On the road you travel faster, and sprinting costs no stamina.', 3);
+    }
+    const baseSpeed = (onRoad && !this.isAiming && !this.isShielding ? 1.22 : 1) * (this.swimming
       ? 4.2
       : this.gliding
         ? 9.2
@@ -2195,7 +2236,7 @@ export class DawnbellEngine {
           ? 4.0
           : sprinting
             ? 10.6
-            : 6.8;
+            : 6.8);
 
     const accel = this.grounded ? 16 : this.gliding ? 5.5 : 7.5;
     if (!this.shieldSurfing && this.dodgeTimer <= 0 && this.attackTimer <= 0.12) {
@@ -2281,7 +2322,7 @@ export class DawnbellEngine {
       this.pvy -= 24.5 * pDt;
     }
 
-    if (sprinting) activity = 'sprint';
+    if (sprinting && !onRoad) activity = 'sprint';
     else if (this.swimming && wishMag > 0.1) activity = 'swim';
     else if (bulletTime) activity = 'glide';
 
@@ -3624,6 +3665,18 @@ export class DawnbellEngine {
       }
     }
 
+    // 7b. Things out in the wide world (Warden Stones, rune puzzles, traders...)
+    for (const a of this.world.actions) {
+      const d = Math.hypot(a.x - this.px, a.z - this.pz);
+      if (d < a.radius && Math.abs(a.y - this.py) < 2.6 && d < bestDist) {
+        const label = a.label();
+        if (!label) continue;
+        bestDist = d;
+        this.promptLabel = label;
+        this.nearestInteractAction = () => a.act();
+      }
+    }
+
     // 8. Signposts
     for (const sg of this.world.signs) {
       const d = Math.hypot(sg.x - this.px, sg.z - this.pz);
@@ -4500,6 +4553,8 @@ export class DawnbellEngine {
       chapterRoman: this.saga.chapterFn().roman as HudSnapshot['chapterRoman'],
       chapterTitle: this.saga.chapterFn().title,
       activeObjective: this.saga.objectiveFn(),
+      questTarget: this.questTargetWorld(),
+      wardenStones: this.pois ? this.pois.stoneStats() : { read: 0, total: 0 },
       sideQuests: this.sideQuests,
       puzzles: this.puzzles,
       dawnLampUnlocked: this.story.dawnLampUnlocked,

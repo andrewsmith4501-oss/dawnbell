@@ -61,6 +61,8 @@ function mapPixel(wx: number, wz: number, out: Uint8ClampedArray, i: number, met
 }
 import { CHAPTERS, SIDE_QUEST_LIST, type ChapterId } from '../game/story';
 import { PUZZLE_LIST, isPuzzleSolved } from '../game/puzzles';
+import { toWorld } from '../game/layout';
+import { POIS } from '../game/poiLayout';
 import type { HudSnapshot, PadMenuEvent } from '../game/engine';
 import type { RuneId } from '../game/mechanics';
 import type { TouchActionId } from '../game/input';
@@ -1397,7 +1399,8 @@ export class GameHud {
     this.questChapterEl.textContent = s.story.storyFinished
       ? 'ETERNAL DAWN RESTORED'
       : `CH ${s.chapterRoman} · ${s.chapterTitle.toUpperCase()}`;
-    this.questGoalEl.textContent = `▸ ${s.activeObjective}`;
+    const qt = s.questTarget;
+    this.questGoalEl.textContent = qt && qt.dist > 30 ? `▸ ${s.activeObjective} · ${qt.name}, ${qt.dist >= 1000 ? (qt.dist / 1000).toFixed(1) + ' km' : Math.round(qt.dist / 10) * 10 + ' m'}` : `▸ ${s.activeObjective}`;
 
     // Dawn Lamp Button (unlocked in Chapter III)
     this.lampBtn.hidden = !s.dawnLampUnlocked;
@@ -1634,7 +1637,8 @@ export class GameHud {
     // Subtle Puzzle Diamonds on Full World Map
     if (!zoomed) {
       for (const pz of PUZZLE_LIST) {
-        const [mx, my] = toMap(pz.x, pz.z);
+        const pw = toWorld(pz.x, pz.z);
+        const [mx, my] = toMap(pw.x, pw.z);
         const solved = isPuzzleSolved(s.puzzles, pz.id);
         ctx.beginPath();
         ctx.fillStyle = solved ? '#72f078' : '#7ef4ff';
@@ -1727,6 +1731,57 @@ export class GameHud {
       }
     }
 
+    // Wayside finds close by (minimap only, so the big map stays clear)
+    if (zoomed && !indoors) {
+      for (const p of POIS) {
+        if (p.kind !== 'wayside' || p.ws === 'ambush' || p.ws === 'grove') continue;
+        if (Math.abs(p.x - vcx) > half || Math.abs(p.z - vcz) > half) continue;
+        const [mx, my] = toMap(p.x, p.z);
+        ctx.beginPath();
+        ctx.fillStyle = p.ws === 'stone' ? '#7ef4ff' : p.ws === 'runes' ? '#b890ff' : p.ws === 'trader' ? '#ffd060' : '#e0b070';
+        if (p.ws === 'runes') {
+          ctx.moveTo(mx, my - 3.6);
+          ctx.lineTo(mx + 3.6, my);
+          ctx.lineTo(mx, my + 3.6);
+          ctx.lineTo(mx - 3.6, my);
+          ctx.closePath();
+        } else ctx.arc(mx, my, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#14100c';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+
+    // The current objective: a gold star (pinned to the rim of the minimap when it is far away)
+    if (s.questTarget) {
+      let [tx, ty] = toMap(s.questTarget.x, s.questTarget.z);
+      if (zoomed) {
+        const dx = tx - size / 2;
+        const dy = ty - size / 2;
+        const rr = Math.hypot(dx, dy);
+        const lim = size / 2 - 9;
+        if (rr > lim) {
+          tx = size / 2 + (dx / rr) * lim;
+          ty = size / 2 + (dy / rr) * lim;
+        }
+      }
+      const R = zoomed ? 6.5 : 7.5;
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+        const r = i % 2 === 0 ? R : R * 0.45;
+        if (i === 0) ctx.moveTo(tx + Math.cos(a) * r, ty + Math.sin(a) * r);
+        else ctx.lineTo(tx + Math.cos(a) * r, ty + Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#ffd84a';
+      ctx.fill();
+      ctx.strokeStyle = '#14100c';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
     // Draw Wren's live position & facing arrow
     const [px, py] = indoors ? toMap(this.lastOutdoor.x, this.lastOutdoor.z) : toMap(s.playerX, s.playerZ);
     ctx.translate(px, py);
@@ -1747,7 +1802,7 @@ export class GameHud {
   }
 
   private renderFullMapLegend(s: HudSnapshot): void {
-    const key = `${s.discoveredPlaces.length}|${s.shrinesActivated.join(',')}|${s.seedsFound.length}|${s.chestsOpened}|${s.puzzles.solved.length}|${s.marks}`;
+    const key = `${s.wardenStones.read}|${s.discoveredPlaces.length}|${s.shrinesActivated.join(',')}|${s.seedsFound.length}|${s.chestsOpened}|${s.puzzles.solved.length}|${s.marks}`;
     if (key === this.lastLegendKey) return;
     this.lastLegendKey = key;
 
@@ -1794,6 +1849,7 @@ export class GameHud {
       </ul>
       <div class="map-stats">
         <div><span>Ancient Puzzles</span><b>${s.puzzles.solved.length}/${PUZZLE_LIST.length}</b></div>
+        <div><span>Warden Stones</span><b>${s.wardenStones.read}/${s.wardenStones.total}</b></div>
         <div><span>Whisper-Seeds</span><b>${s.seedsFound.length}/${s.totalSeeds}</b></div>
         <div><span>Chests Opened</span><b>${s.chestsOpened}/${s.totalChests}</b></div>
         <div><span>Golden Marks</span><b>${s.marks}</b></div>

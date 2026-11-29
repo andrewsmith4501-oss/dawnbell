@@ -120,6 +120,8 @@ export class SagaSystem {
   private killHooks: Array<(e: EnemyEntity) => void> = [];
   private updateHooks: Array<(dt: number) => void> = [];
   objectiveFn: () => string = () => '';
+  /** Where the current objective is, on the design map (null when there is nowhere to point) */
+  targetFn: () => { x: number; z: number; name: string } | null = () => null;
   chapterFn: () => { roman: string; title: string } = () => ({ roman: 'I', title: "The Warden's Trial" });
   journalFn: () => { main: JournalEntry[]; side: JournalEntry[] } = () => ({ main: [], side: [] });
   currentRoom: BuiltRoom | null = null;

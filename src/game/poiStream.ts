@@ -1,11 +1,15 @@
 // Builds the hamlets, farms, ruins and camps of the wide world when the player comes near, and
 // takes them down again when the player is far away.
 import * as THREE from 'three';
-import { DISTRICT_ZONES, POIS, landNameNear, type Poi } from './poiLayout';
+import { DISTRICT_ZONES, LORE_COUNT, POIS, landNameNear, type Poi } from './poiLayout';
+import { RUNE_RIDDLES, TRADER_GOSSIP, TRADER_NAMES, WARDEN_LORE } from './waysideLore';
+import type { SagaChoice } from './saga/saga';
+import type { PlayerInventory } from './mechanics';
 import { LANDMARKS, getTerrainHeight, hash2 } from './math';
 import {
   addVoxelBox,
   buildCampfire,
+  buildApplePickup,
   buildCottage,
   buildGrandFountain,
   buildMarketStall,
@@ -21,13 +25,13 @@ import {
 } from './voxelBuilder';
 import type { SolidCollider } from './collision';
 import { mergeStatic } from './mergeStatic';
-import type { WorldData, ChestProp, NpcProp, SignProp, CampfireProp } from './world';
+import type { WorldData, ChestProp, NpcProp, SignProp, CampfireProp, PickupProp, WorldAction } from './world';
 import type { EnemyKind, EnemySpawnSpec } from './enemies';
 import type { DialogueLine } from './story';
 
 // Hamlets, farms, ruins and camps show on the map and give their names to the region banner
 for (const p of POIS) {
-  if (p.kind === 'street' || p.kind === 'district') continue;
+  if (p.kind === 'street' || p.kind === 'district' || p.kind === 'wayside') continue;
   LANDMARKS.push({
     id: p.id,
     name: p.name,
@@ -103,6 +107,10 @@ interface Built {
   chests: ChestProp[];
   fires: CampfireProp[];
   sails: THREE.Group[];
+  pickups: PickupProp[];
+  actions: WorldAction[];
+  /** Meshes that change after building (glowing runes...), kept out of the merge */
+  live: THREE.Object3D[];
 }
 
 export interface PoiHost {
@@ -113,7 +121,20 @@ export interface PoiHost {
   spawnEnemy: (spec: EnemySpawnSpec) => void;
   removeEnemies: (tag: string) => void;
   campCleared: (campId: string) => boolean;
+  inv: () => PlayerInventory;
+  say: (lines: DialogueLine[], after?: () => void) => void;
+  choose: (speaker: string, text: string, options: SagaChoice[]) => void;
+  toast: (text: string, dur?: number) => void;
+  reward: (r: { marks?: number; arrows?: number; apples?: number; heart?: boolean }) => void;
+  particles: (x: number, y: number, z: number, color: number, count: number) => void;
+  chime: () => void;
+  save: () => void;
 }
+
+const WS_KEY = 'dawnbell-wayside-v1';
+/** Ambushes wait closer to the road than camps do */
+const AMBUSH_SPAWN_R = 70;
+const BOUNTY = 50;
 
 const BUILD_R = 430;
 const DROP_R = 560;
@@ -125,6 +146,8 @@ export class PoiStreamer {
   private built = new Map<string, Built>();
   private campsLive = new Set<string>();
   private clearedCamps = new Set<string>();
+  /** Wayside finds that are done: Warden Stones read, rune circles solved */
+  private done = new Set<string>();
   private lastCheck = { x: NaN, z: NaN };
 
   constructor(host: PoiHost) {
@@ -132,6 +155,8 @@ export class PoiStreamer {
     try {
       const raw = localStorage.getItem('dawnbell-poi-v1');
       if (raw) for (const id of JSON.parse(raw).cleared ?? []) this.clearedCamps.add(id);
+      const ws = localStorage.getItem(WS_KEY);
+      if (ws) for (const id of JSON.parse(ws).done ?? []) this.done.add(id);
     } catch {
       // storage unavailable: camps simply refill
     }
@@ -158,10 +183,27 @@ export class PoiStreamer {
     }
   }
 
+  private saveDone(): void {
+    try {
+      localStorage.setItem(WS_KEY, JSON.stringify({ done: [...this.done] }));
+    } catch {
+      // ignore
+    }
+  }
+
+  /** How many Warden Stones have been read, out of how many. */
+  stoneStats(): { read: number; total: number } {
+    let read = 0;
+    for (const id of this.done) if (id.startsWith('stone:')) read++;
+    return { read, total: Math.min(LORE_COUNT, POIS.filter((p) => p.ws === 'stone').length) };
+  }
+
   /** New game: camps fill up again. */
   resetProgress(): void {
     this.clearedCamps.clear();
     this.saveCleared();
+    this.done.clear();
+    this.saveDone();
     for (const id of [...this.built.keys()]) this.drop(id);
   }
 
@@ -179,6 +221,11 @@ export class PoiStreamer {
         this.campsLive.delete(campId);
         this.clearedCamps.add(campId);
         this.saveCleared();
+        const cp = POIS.find((q) => q.id === campId);
+        if (cp && cp.kind === 'camp') {
+          this.host.reward({ marks: BOUNTY });
+          this.host.toast(`${cp.name} cleared! Bounty paid: +${BOUNTY} Marks`, 3);
+        } else if (cp) this.host.toast('The ambushers are beaten. Their loot is yours.', 2.6);
         const b = this.built.get(campId);
         if (b) for (const c of b.chests) if (c.sealRing) c.sealRing.visible = false;
       }
@@ -193,9 +240,9 @@ export class PoiStreamer {
         this.build(p);
         builtThisFrame++;
       } else if (has && d > DROP_R) this.drop(p.id);
-      if (p.kind === 'camp') {
+      if (p.kind === 'camp' || p.ws === 'ambush') {
         const live = this.campsLive.has(p.id);
-        if (!live && d < CAMP_SPAWN_R && !this.clearedCamps.has(p.id) && this.built.has(p.id)) this.spawnCamp(p);
+        if (!live && d < (p.kind === 'camp' ? CAMP_SPAWN_R : AMBUSH_SPAWN_R) && !this.clearedCamps.has(p.id) && this.built.has(p.id)) this.spawnCamp(p);
         else if (live && d > CAMP_DESPAWN_R) {
           this.host.removeEnemies('poi_' + p.id);
           this.campsLive.delete(p.id);
@@ -209,7 +256,7 @@ export class PoiStreamer {
     this.campsLive.add(p.id);
     const kinds: EnemyKind[] =
       p.land === 'swamp' ? ['slime', 'wisp', 'slime'] : p.land === 'canyon' || p.land === 'desert' || p.land === 'hills' ? ['beetle', 'beetle', 'wisp'] : p.land === 'wilds' ? ['beetle', 'wisp', 'wisp'] : ['slime', 'beetle', 'slime'];
-    const n = 3 + (p.seed % 3);
+    const n = p.kind === 'camp' ? 3 + (p.seed % 3) : 2 + (p.seed % 2);
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2 + p.rot;
       this.host.spawnEnemy({ kind: kinds[i % kinds.length], x: p.x + Math.cos(a) * 6.5, z: p.z + Math.sin(a) * 6.5, campId: p.id, tag: 'poi_' + p.id });
@@ -234,6 +281,8 @@ export class PoiStreamer {
     rm(w.signs, b.signs);
     rm(w.npcs, b.npcs);
     rm(w.chests, b.chests);
+    rm(w.pickups, b.pickups);
+    rm(w.actions, b.actions);
     for (const f of b.fires) f.light.dispose();
     this.built.delete(id);
     if (this.campsLive.has(id)) {
@@ -243,15 +292,17 @@ export class PoiStreamer {
   }
 
   private build(p: Poi): void {
-    const b: Built = { poi: p, group: new THREE.Group(), colliders: [], signs: [], npcs: [], chests: [], fires: [], sails: [] };
+    const b: Built = { poi: p, group: new THREE.Group(), colliders: [], signs: [], npcs: [], chests: [], fires: [], sails: [], pickups: [], actions: [], live: [] };
     b.group.name = 'poi-' + p.id;
     if (p.kind === 'hamlet') this.buildHamlet(p, b);
     else if (p.kind === 'farm') this.buildFarm(p, b);
     else if (p.kind === 'ruin') this.buildRuin(p, b);
     else if (p.kind === 'street') this.buildStreet(p, b);
     else if (p.kind === 'district') this.buildDistrict(p, b);
+    else if (p.kind === 'wayside') this.buildWayside(p, b);
     else this.buildCamp(p, b);
-    const keep: THREE.Object3D[] = [...b.sails];
+    const keep: THREE.Object3D[] = [...b.sails, ...b.live];
+    for (const pk of b.pickups) keep.push(pk.mesh);
     for (const n of b.npcs) keep.push(n.group);
     for (const c of b.chests) keep.push(c.group);
     for (const f of b.fires) keep.push(f.flame1, f.flame2);
@@ -262,6 +313,8 @@ export class PoiStreamer {
     w.signs.push(...b.signs);
     w.npcs.push(...b.npcs);
     w.chests.push(...b.chests);
+    w.pickups.push(...b.pickups);
+    w.actions.push(...b.actions);
     this.built.set(p.id, b);
   }
 
@@ -364,12 +417,12 @@ export class PoiStreamer {
     this.cyl(b, x, z, 0.8, y, 1, `poi_hay_${x | 0}_${z | 0}`);
   }
 
-  private chest(b: Built, x: number, z: number, opts: { campId?: string; marks: number; arrows: number; apples: number; heart?: boolean }): void {
+  private chest(b: Built, x: number, z: number, opts: { campId?: string; marks: number; arrows: number; apples: number; heart?: boolean; y?: number; hold?: boolean; sealed?: boolean }): ChestProp {
     const id = `chest_${b.poi.id}`;
     const built = buildTreasureChest(this.host.mats);
-    const y = this.place(b, built.group, x, z, b.poi.rot + Math.PI);
+    const y = this.place(b, built.group, x, z, b.poi.rot + Math.PI, opts.y);
     let sealRing: THREE.Mesh | undefined;
-    if (opts.campId) {
+    if (opts.campId || opts.sealed) {
       sealRing = new THREE.Mesh(
         new THREE.RingGeometry(0.95, 1.18, 16),
         new THREE.MeshBasicMaterial({ color: 0xff5a4a, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 })
@@ -377,7 +430,7 @@ export class PoiStreamer {
       sealRing.rotation.x = -Math.PI / 2;
       sealRing.position.y = 0.08;
       sealRing.renderOrder = 3;
-      sealRing.visible = !this.clearedCamps.has(opts.campId);
+      sealRing.visible = opts.campId ? !this.clearedCamps.has(opts.campId) : true;
       built.group.add(sealRing);
     }
     const opened = this.host.chestOpened(id);
@@ -390,7 +443,7 @@ export class PoiStreamer {
     if (opts.arrows) parts.push(`+${opts.arrows} Arrows`);
     if (opts.apples) parts.push(`+${opts.apples} Apples`);
     if (opts.heart) parts.unshift('+1 Heartstone');
-    b.chests.push({
+    const prop: ChestProp = {
       id,
       x,
       y,
@@ -407,8 +460,11 @@ export class PoiStreamer {
       lid: built.lid,
       glow: built.glow,
       sealRing,
-    });
+    };
+    if (!opts.hold) b.chests.push(prop);
+    b.live.push(built.group);
     this.box(b, x, z, 0.62, 0.45, b.poi.rot, y, 0.8, id);
+    return prop;
   }
 
   private buildHamlet(p: Poi, b: Built): void {
@@ -444,6 +500,22 @@ export class PoiStreamer {
       const sy = this.place(b, sg, sx, sz, p.rot + Math.PI);
       b.signs.push({ id: `poi_sign_${p.id}`, x: sx, y: sy, z: sz, title: p.name, text: `${p.name}. A hamlet of ${n} households in ${landNameNear(p.x, p.z)}. Travellers welcome. Please do not feed the geese.` });
       this.cyl(b, sx, sz, 0.3, sy, 1.8, `poi_sign_${p.id}`);
+    }
+    // Bounty board: the nearest monster camps, and what the hamlets pay for clearing them
+    {
+      const camps = POIS.filter((q) => q.kind === 'camp')
+        .map((q) => ({ q, d: Math.hypot(q.x - p.x, q.z - p.z) }))
+        .sort((a, c) => a.d - c.d)
+        .slice(0, 3);
+      const dirName = (dx: number, dz: number) => ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][((Math.round(Math.atan2(dx, -dz) / (Math.PI / 4)) % 8) + 8) % 8];
+      const a = p.rot + Math.PI * 0.18;
+      const bx = p.x + Math.sin(a) * 7.5;
+      const bz = p.z + Math.cos(a) * 7.5;
+      const sg = buildSignpost(this.host.mats);
+      const by = this.place(b, sg, bx, bz, a + Math.PI);
+      this.cyl(b, bx, bz, 0.3, by, 1.8, `poi_bounty_${p.id}`);
+      const list = camps.map(({ q, d }) => `${q.name}, about ${Math.round(d / 50) * 50} m ${dirName(q.x - p.x, q.z - p.z)}`).join('; ');
+      b.signs.push({ id: `poi_bounty_${p.id}`, x: bx, y: by, z: bz, title: 'Bounty Board', text: `WANTED: monster camps cleared. ${BOUNTY} Marks paid for each, by the hamlets of the road. Nearest: ${list}.` });
     }
     // Villagers
     this.villager(b, p.x + Math.sin(p.rot) * 4.2, p.z + Math.cos(p.rot) * 4.2, p.rot, p.seed * 3 + 1);
@@ -594,6 +666,352 @@ export class PoiStreamer {
       const seed = p.seed * 11 + i;
       this.villager(b, vx, vz, q.rot + i * 1.3, seed, talk[(p.seed + i) % talk.length]);
     }
+  }
+
+  // ---- wayside finds --------------------------------------------------------------------------
+
+  private buildWayside(p: Poi, b: Built): void {
+    switch (p.ws) {
+      case 'stone':
+        return this.buildWardenStone(p, b);
+      case 'cache':
+        return this.buildCache(p, b);
+      case 'runes':
+        return this.buildRuneCircle(p, b);
+      case 'trader':
+        return this.buildTrader(p, b);
+      case 'ambush':
+        return this.buildAmbush(p, b);
+      case 'grove':
+        return this.buildGrove(p, b);
+      case 'lookout':
+        return this.buildLookout(p, b);
+    }
+  }
+
+  private action(b: Built, id: string, x: number, y: number, z: number, radius: number, label: () => string | null, act: () => void): void {
+    b.actions.push({ id, x, y, z, radius, label, act });
+  }
+
+  /** A tall standing stone with a glowing rune; reading it gives a page of Warden lore. */
+  private buildWardenStone(p: Poi, b: Built): void {
+    const m = this.host.mats;
+    const stone = m.getMat('#8e939c', { roughness: 0.92, bump: 'stone', pattern: 'stone' });
+    const moss = m.getMat('#5a8a3a', { roughness: 0.95 });
+    const g = new THREE.Group();
+    addVoxelBox(g, 2.2, 0.4, 1.4, stone, 0, 0.2, 0);
+    addVoxelBox(g, 1.3, 2.9, 0.6, stone, 0, 1.85, 0);
+    addVoxelBox(g, 1.0, 0.5, 0.5, stone, 0, 3.5, 0);
+    addVoxelBox(g, 0.5, 0.3, 0.64, moss, -0.4, 3.0, 0);
+    addVoxelBox(g, 0.6, 0.25, 1.44, moss, 0.7, 0.42, 0);
+    const read = this.done.has('stone:' + p.id);
+    const runeMat = m.getMat('#7ef4ff', { roughness: 0.3, emissive: '#3ad8ff', emissiveIntensity: 1.4 }).clone();
+    const rune = new THREE.Group();
+    addVoxelBox(rune, 0.14, 1.2, 0.08, runeMat, 0, 2.0, 0.32, false);
+    addVoxelBox(rune, 0.7, 0.14, 0.08, runeMat, 0, 2.3, 0.32, false);
+    addVoxelBox(rune, 0.14, 0.5, 0.08, runeMat, -0.28, 1.6, 0.32, false);
+    addVoxelBox(rune, 0.14, 0.5, 0.08, runeMat, 0.28, 1.6, 0.32, false);
+    g.add(rune);
+    if (read) runeMat.emissiveIntensity = 0.15;
+    b.live.push(rune);
+    const y = this.place(b, g, p.x, p.z, p.rot);
+    this.box(b, p.x, p.z, 0.7, 0.4, p.rot, y, 3.8, `poi_stone_${p.id}`);
+    const fx = p.x + Math.sin(p.rot) * 1.4;
+    const fz = p.z + Math.cos(p.rot) * 1.4;
+    this.action(b, p.id, fx, y, fz, 2.8, () => (this.done.has('stone:' + p.id) ? 'Read the Warden Stone again' : 'Read the Warden Stone'), () => {
+      const page = WARDEN_LORE[(p.lore ?? 0) % (WARDEN_LORE.length - 1)];
+      const first = !this.done.has('stone:' + p.id);
+      const finish = () => {
+        if (!first) return;
+        this.done.add('stone:' + p.id);
+        this.saveDone();
+        runeMat.emissiveIntensity = 0.15;
+        const st = this.stoneStats();
+        const heart = st.read % 10 === 0;
+        this.host.reward({ marks: 15, heart });
+        this.host.particles(p.x, y + 2.2, p.z, 0x7ef4ff, 16);
+        this.host.toast(heart ? `Warden Stones read: ${st.read}/${st.total}. The stones' blessing: +1 Heartstone!` : `Warden Stones read: ${st.read}/${st.total} · +15 Marks`, 3.2);
+        this.host.save();
+        if (st.read >= st.total) {
+          this.host.reward({ marks: 100, heart: !heart });
+          this.host.say([
+            { speaker: 'The Last Wardens', text: WARDEN_LORE[WARDEN_LORE.length - 1] },
+            { speaker: 'Pip', text: "That's every stone, Wren! They left us one last gift." },
+          ]);
+        }
+      };
+      this.host.chime();
+      this.host.say([{ speaker: `Warden Stone ${(p.lore ?? 0) + 1}`, text: page }], finish);
+    });
+  }
+
+  /** A cairn with a small chest tucked behind it. */
+  private buildCache(p: Poi, b: Built): void {
+    const m = this.host.mats;
+    const stone = m.getMat('#9a9690', { roughness: 0.92, bump: 'stone', pattern: 'stone' });
+    const g = new THREE.Group();
+    for (let i = 0; i < 5; i++) {
+      const s = 1.2 - i * 0.2;
+      addVoxelBox(g, s, 0.45, s, stone, (hash2(p.seed, i) - 0.5) * 0.2, 0.22 + i * 0.42, (hash2(p.seed, i + 9) - 0.5) * 0.2);
+    }
+    const fx = Math.sin(p.rot);
+    const fz = Math.cos(p.rot);
+    const cy = this.place(b, g, p.x - fx * 1.2, p.z - fz * 1.2, p.rot);
+    this.cyl(b, p.x - fx * 1.2, p.z - fz * 1.2, 0.7, cy, 2.2, `poi_cairn_${p.id}`);
+    this.chest(b, p.x + fx * 0.6, p.z + fz * 0.6, { marks: 20 + (p.seed % 4) * 8, arrows: p.seed % 2 ? 6 : 0, apples: p.seed % 3 === 0 ? 2 : 0 });
+  }
+
+  /** Four rune pillars at the compass points around a sealed chest, and a riddle tablet. */
+  private buildRuneCircle(p: Poi, b: Built): void {
+    const m = this.host.mats;
+    const riddle = RUNE_RIDDLES[p.seed % RUNE_RIDDLES.length];
+    const solvedKey = 'runes:' + p.id;
+    const stone = m.getMat('#7c7f88', { roughness: 0.9, bump: 'stone', pattern: 'stone' });
+    const dirs: Record<'N' | 'E' | 'S' | 'W', { dx: number; dz: number; cap: string; name: string }> = {
+      N: { dx: 0, dz: -1, cap: '#e8f2ff', name: 'north' },
+      E: { dx: 1, dz: 0, cap: '#ffd060', name: 'east' },
+      S: { dx: 0, dz: 1, cap: '#78d860', name: 'south' },
+      W: { dx: -1, dz: 0, cap: '#f07050', name: 'west' },
+    };
+    const R = 6.5;
+    const pillars: Record<string, { mat: THREE.MeshStandardMaterial; x: number; z: number; y: number }> = {};
+    let progress = 0;
+    const solved = () => this.done.has(solvedKey);
+    const chest = this.chest(b, p.x, p.z, { marks: 70 + (p.seed % 3) * 15, arrows: 10, apples: 1, heart: p.seed % 3 === 0, hold: !solved(), sealed: !solved() });
+    if (solved()) {
+      if (chest.sealRing) chest.sealRing.visible = false;
+    }
+    for (const key of ['N', 'E', 'S', 'W'] as const) {
+      const d = dirs[key];
+      const x = p.x + d.dx * R;
+      const z = p.z + d.dz * R;
+      const g = new THREE.Group();
+      addVoxelBox(g, 1.2, 0.4, 1.2, stone, 0, 0.2, 0);
+      addVoxelBox(g, 0.8, 2.6, 0.8, stone, 0, 1.6, 0);
+      addVoxelBox(g, 1.0, 0.3, 1.0, m.getMat(d.cap, { roughness: 0.6 }), 0, 3.05, 0);
+      const mat = m.getMat('#5ae0ff', { roughness: 0.3, emissive: '#36c8ff', emissiveIntensity: solved() ? 1.6 : 0.08 }).clone();
+      const glow = new THREE.Group();
+      for (const face of [0, 1, 2, 3]) {
+        const a = (face * Math.PI) / 2;
+        addVoxelBox(glow, 0.36, 0.9, 0.06, mat, Math.sin(a) * 0.42, 1.8, Math.cos(a) * 0.42, false).rotation.y = a;
+      }
+      g.add(glow);
+      b.live.push(glow);
+      const y = this.place(b, g, x, z, 0);
+      this.box(b, x, z, 0.45, 0.45, 0, y, 3.2, `poi_rune_${p.id}_${key}`);
+      pillars[key] = { mat, x, z, y };
+      this.action(b, `${p.id}_${key}`, x, y, z, 2.4, () => (solved() ? null : `Touch the ${d.name} rune pillar`), () => {
+        if (solved()) return;
+        const want = riddle.order[progress];
+        if (key === want) {
+          progress++;
+          mat.emissiveIntensity = 1.6;
+          this.host.chime();
+          this.host.particles(x, y + 2, z, 0x5ae0ff, 10);
+          if (progress === 4) {
+            this.done.add(solvedKey);
+            this.saveDone();
+            if (chest.sealRing) chest.sealRing.visible = false;
+            this.host.world.chests.push(chest);
+            b.chests.push(chest);
+            this.host.particles(p.x, chest.y + 1, p.z, 0xffe478, 24);
+            this.host.toast('The rune circle hums. The seal on the chest breaks!', 3);
+            this.host.save();
+          }
+        } else {
+          progress = 0;
+          for (const k of Object.keys(pillars)) pillars[k].mat.emissiveIntensity = 0.08;
+          this.host.toast('The runes flicker and fall silent. Read the tablet and try again.', 2.6);
+        }
+      });
+    }
+    // Riddle tablet just outside the ring, facing the road
+    const tx = p.x + Math.sin(p.rot) * (R + 2.5);
+    const tz = p.z + Math.cos(p.rot) * (R + 2.5);
+    const tab = new THREE.Group();
+    addVoxelBox(tab, 1.6, 1.2, 0.3, stone, 0, 0.9, 0);
+    addVoxelBox(tab, 1.8, 0.2, 0.5, stone, 0, 0.1, 0);
+    const ty = this.place(b, tab, tx, tz, p.rot);
+    this.box(b, tx, tz, 0.8, 0.2, p.rot, ty, 1.5, `poi_tablet_${p.id}`);
+    this.action(b, `${p.id}_tablet`, tx, ty, tz, 2.4, () => 'Read the rune tablet', () => {
+      this.host.say([
+        { speaker: 'Rune Tablet', text: riddle.text },
+        { speaker: 'Pip', text: solved() ? 'We already solved this one, Wren!' : 'The pillars have coloured caps: white for north, gold for east, green for south, red for west. The map shows which way is north.' },
+      ]);
+    });
+  }
+
+  /** A trader with a cart, selling travel supplies and passing on rumours of nearby finds. */
+  private buildTrader(p: Poi, b: Built): void {
+    const m = this.host.mats;
+    const wood = m.getMat('#8a5a30', { roughness: 0.82, bump: 'wood', pattern: 'wood' });
+    const woodD = m.getMat('#5a391e', { bump: 'wood', pattern: 'wood' });
+    const canvas = m.getMat('#efe6d0', { roughness: 0.85, pattern: 'cloth' });
+    const iron = m.getMat('#3c424e', { roughness: 0.38, metalness: 0.78 });
+    const g = new THREE.Group();
+    addVoxelBox(g, 2.4, 0.5, 3.6, wood, 0, 1.0, 0);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) addVoxelBox(g, 0.2, 1.1, 1.1, woodD, sx * 1.3, 0.55, sz * 1.1);
+    for (const sx of [-1, 1]) for (const sz of [-1, 0, 1]) addVoxelBox(g, 0.1, 1.6, 0.1, woodD, sx * 1.15, 2.0, sz * 1.6);
+    addVoxelBox(g, 2.6, 0.12, 3.6, canvas, 0, 2.85, 0);
+    addVoxelBox(g, 0.8, 0.6, 0.8, wood, 0.5, 1.55, 0.9);
+    addVoxelBox(g, 0.6, 0.6, 0.6, iron, -0.5, 1.55, 0.6);
+    addVoxelBox(g, 0.2, 0.2, 2.4, woodD, 0, 0.9, 2.9);
+    const cy = this.place(b, g, p.x, p.z, p.rot + Math.PI / 2);
+    this.box(b, p.x, p.z, 1.4, 2.0, p.rot + Math.PI / 2, cy, 3, `poi_cart_${p.id}`);
+    const fx = Math.sin(p.rot);
+    const fz = Math.cos(p.rot);
+    const nx = p.x + fx * 2.4;
+    const nz = p.z + fz * 2.4;
+    const name = TRADER_NAMES[p.seed % TRADER_NAMES.length] + ' the Peddler';
+    const villager = buildNpcVillager(this.host.mats, 'merchant');
+    const ny = this.place(b, villager, nx, nz, p.rot);
+    b.live.push(villager);
+    this.cyl(b, nx, nz, 0.5, ny, 1.9, `poi_trader_${p.id}`);
+    this.lantern(b, p.x - fz * 2.2, p.z + fx * 2.2);
+    this.action(b, p.id, nx, ny, nz, 2.8, () => `Trade with ${name}`, () => this.trade(p, name, nx, nz));
+  }
+
+  private trade(p: Poi, name: string, x: number, z: number): void {
+    const inv = this.host.inv();
+    const buy = (cost: number, give: () => void, what: string) => () => {
+      if (inv.marks < cost) {
+        this.host.say([{ speaker: name, text: 'Come back when your purse is heavier, friend.' }]);
+        return;
+      }
+      inv.marks -= cost;
+      give();
+      this.host.chime();
+      this.host.toast(`Bought ${what}`, 2);
+      this.host.save();
+    };
+    const opts: SagaChoice[] = [
+      { label: '10 Arrows (15 Marks)', disabled: inv.marks < 15, pick: buy(15, () => (inv.arrows += 10), '10 Arrows') },
+      { label: '3 Apples (9 Marks)', disabled: inv.marks < 9, pick: buy(9, () => (inv.apples += 3), '3 Apples') },
+      { label: 'Hearty Skewer (14 Marks)', disabled: inv.marks < 14, pick: buy(14, () => (inv.meals += 1), 'a Hearty Skewer. Press H to eat it') },
+      { label: 'Any news from the road?', pick: () => this.host.say(this.rumour(p, name, x, z)) },
+      { label: 'Goodbye', pick: () => undefined },
+    ];
+    this.host.choose(name, `Supplies for the long road! You have ${inv.marks} Marks.`, opts);
+  }
+
+  /** Point the player at the nearest find they have not done yet. */
+  private rumour(p: Poi, name: string, x: number, z: number): DialogueLine[] {
+    let best: Poi | null = null;
+    let bd = Infinity;
+    for (const q of POIS) {
+      if (q === p) continue;
+      const todo =
+        (q.ws === 'stone' && !this.done.has('stone:' + q.id)) ||
+        (q.ws === 'runes' && !this.done.has('runes:' + q.id)) ||
+        ((q.ws === 'lookout' || q.ws === 'cache') && !this.host.chestOpened('chest_' + q.id)) ||
+        (q.kind === 'camp' && !this.clearedCamps.has(q.id));
+      if (!todo) continue;
+      const d = Math.hypot(q.x - x, q.z - z);
+      if (d > 60 && d < bd) {
+        bd = d;
+        best = q;
+      }
+    }
+    const gossip = TRADER_GOSSIP[p.seed % TRADER_GOSSIP.length];
+    if (!best) return [{ speaker: name, text: gossip }];
+    const ang = Math.atan2(best.x - x, -(best.z - z));
+    const compass = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8];
+    const dist = Math.round(bd / 50) * 50;
+    const what =
+      best.kind === 'camp'
+        ? `a monster camp, ${best.name}. The hamlets pay a bounty when one is cleared`
+        : best.ws === 'stone'
+          ? 'one of the old Warden Stones. Folk say they tell secrets'
+          : best.ws === 'runes'
+            ? 'a ring of rune pillars with a sealed chest in the middle'
+            : best.ws === 'lookout'
+              ? 'an old lookout tower. Something glints at the top'
+              : "a traveller's cache under a pile of stones";
+    return [
+      { speaker: name, text: `About ${dist} metres ${compass} of here there's ${what}.` },
+      { speaker: name, text: gossip },
+    ];
+  }
+
+  /** An overturned cart by the road, with the ambushers' loot sealed until they are beaten. */
+  private buildAmbush(p: Poi, b: Built): void {
+    const m = this.host.mats;
+    const wood = m.getMat('#8a5a30', { roughness: 0.82, bump: 'wood', pattern: 'wood' });
+    const woodD = m.getMat('#5a391e', { bump: 'wood', pattern: 'wood' });
+    const g = new THREE.Group();
+    const bed = addVoxelBox(g, 2.4, 0.5, 3.4, wood, 0, 0.9, 0);
+    bed.rotation.z = 1.2;
+    addVoxelBox(g, 0.2, 1.1, 1.1, woodD, 1.3, 0.55, 1.1);
+    addVoxelBox(g, 0.8, 0.7, 0.8, wood, -1.6, 0.35, 1.4);
+    addVoxelBox(g, 0.7, 0.6, 0.7, woodD, -1.2, 0.3, -1.6);
+    addVoxelBox(g, 0.6, 0.5, 0.6, wood, 1.8, 0.25, -1.2);
+    const y = this.place(b, g, p.x, p.z, p.rot);
+    this.box(b, p.x, p.z, 1.4, 1.8, p.rot, y, 1.8, `poi_wreck_${p.id}`);
+    const fx = Math.sin(p.rot);
+    const fz = Math.cos(p.rot);
+    this.chest(b, p.x - fx * 2.6, p.z - fz * 2.6, { campId: p.id, marks: 30 + (p.seed % 4) * 10, arrows: 8, apples: 1 });
+  }
+
+  /** A few apple trees with fruit to pick (they grow back while you are away). */
+  private buildGrove(p: Poi, b: Built): void {
+    const m = this.host.mats;
+    const bark = m.getMat('#6a4424', { roughness: 0.9, bump: 'wood', pattern: 'wood' });
+    const leaves = [m.getMat('#4f9a3a', { roughness: 0.85 }), m.getMat('#5fae44', { roughness: 0.85 })];
+    const red = m.getMat('#e0402e', { roughness: 0.5 });
+    for (let i = 0; i < 3; i++) {
+      const a = p.rot + (i / 3) * Math.PI * 2;
+      const tx = p.x + Math.sin(a) * 4;
+      const tz = p.z + Math.cos(a) * 4;
+      const g = new THREE.Group();
+      addVoxelBox(g, 0.5, 2.2, 0.5, bark, 0, 1.1, 0);
+      addVoxelBox(g, 2.6, 1.6, 2.6, leaves[i % 2], 0, 2.8, 0);
+      addVoxelBox(g, 1.8, 0.9, 1.8, leaves[(i + 1) % 2], 0, 3.85, 0);
+      for (let k = 0; k < 5; k++) addVoxelBox(g, 0.3, 0.3, 0.3, red, Math.sin(k * 1.3) * 1.3, 2.4 + (k % 2) * 0.6, Math.cos(k * 1.3) * 1.3, false);
+      const ty = this.place(b, g, tx, tz, a);
+      this.cyl(b, tx, tz, 0.35, ty, 2.2, `poi_tree_${p.id}_${i}`);
+      // A fallen apple under each tree
+      const ax = tx + Math.sin(a + 1) * 1.6;
+      const az = tz + Math.cos(a + 1) * 1.6;
+      const mesh = buildApplePickup(this.host.mats);
+      const ay = getTerrainHeight(ax, az) + 0.16;
+      mesh.position.set(ax, ay, az);
+      b.group.add(mesh);
+      b.pickups.push({ id: `apple_${p.id}_${i}`, kind: 'apple', x: ax, y: ay, z: az, amount: 1, collected: false, mesh, phase: i });
+    }
+    this.hay(b, p.x, p.z);
+  }
+
+  /** A tall timber lookout with a ladder; the Wardens left a chest on the platform. */
+  private buildLookout(p: Poi, b: Built): void {
+    const m = this.host.mats;
+    const wood = m.getMat('#7a4e2a', { bump: 'wood', pattern: 'wood' });
+    const woodD = m.getMat('#5a391e', { bump: 'wood', pattern: 'wood' });
+    const roof = m.getMat('#8a3a2a', { roughness: 0.8, pattern: 'roof' });
+    const H = 8;
+    const g = new THREE.Group();
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) addVoxelBox(g, 0.4, H + 2.4, 0.4, woodD, sx * 1.7, (H + 2.4) / 2, sz * 1.7);
+    for (let lv = 1; lv < 4; lv++) {
+      addVoxelBox(g, 3.8, 0.2, 0.2, wood, 0, lv * 2.2, 1.7);
+      addVoxelBox(g, 3.8, 0.2, 0.2, wood, 0, lv * 2.2, -1.7);
+      addVoxelBox(g, 0.2, 0.2, 3.8, wood, 1.7, lv * 2.2, 0);
+      addVoxelBox(g, 0.2, 0.2, 3.8, wood, -1.7, lv * 2.2, 0);
+    }
+    addVoxelBox(g, 4.4, 0.3, 4.4, wood, 0, H, 0);
+    for (const [w, d, x, z] of [
+      [4.4, 0.15, 0, 2.15],
+      [4.4, 0.15, 0, -2.15],
+      [0.15, 4.4, 2.15, 0],
+      [0.15, 4.4, -2.15, 0],
+    ]) addVoxelBox(g, w, 0.9, d, wood, x, H + 0.6, z);
+    addVoxelBox(g, 5.0, 0.3, 5.0, roof, 0, H + 2.5, 0);
+    addVoxelBox(g, 3.4, 0.3, 3.4, roof, 0, H + 2.8, 0);
+    // Ladder up the front
+    for (let r = 0; r < 14; r++) addVoxelBox(g, 1.1, 0.12, 0.12, woodD, 0, 0.5 + r * 0.56, 2.3);
+    for (const sx of [-1, 1]) addVoxelBox(g, 0.14, H, 0.14, woodD, sx * 0.55, H / 2, 2.3);
+    const y = this.place(b, g, p.x, p.z, p.rot);
+    // The tower body is climbable; the platform is a floor you can stand on
+    b.colliders.push({ id: `poi_lookout_${p.id}`, kind: 'box', x: p.x, z: p.z, minY: y - 0.4, maxY: y + H + 0.15, halfX: 2.2, halfZ: 2.2, rotY: p.rot, blocksCamera: false, climbable: true, active: true });
+    this.chest(b, p.x, p.z, { marks: 60 + (p.seed % 3) * 20, arrows: 12, apples: 2, heart: p.seed % 4 === 1, y: y + H + 0.15 });
   }
 
   private buildFarm(p: Poi, b: Built): void {

@@ -26,7 +26,7 @@ export interface RegionDef {
 export const REGIONS: RegionDef[] = [
   // The old starting valley, split into its landmarks so each has room around it
   { id: 'spire', name: 'The Whisperwood', cx: 0, cz: 2, r: 21, wx: 0, wz: 0 },
-  { id: 'overlook', name: 'Awakening Overlook', cx: 0, cz: 45, r: 16, wx: -30, wz: 270 },
+  { id: 'overlook', name: 'Awakening Overlook', cx: 0, cz: 45, r: 26, wx: -30, wz: 270 },
   { id: 'brackenford', name: 'Brackenford', cx: 36, cz: 26, r: 36, wx: 520, wz: 330 },
   { id: 'windcrest', name: 'Windcrest Bluff', cx: -42, cz: -27, r: 27, wx: -420, wz: -170 },
   { id: 'ember', name: 'Emberstone Canyon', cx: 47, cz: -13, r: 23, wx: 400, wz: -230 },
@@ -58,6 +58,8 @@ export const POCKET_X = 40000;
 const OVERRIDES: Array<{ x0: number; x1: number; z0: number; z1: number; id: string }> = [
   // The low stone border ditch of the Ashen Wilds
   { x0: 10, x1: 120, z0: -125.5, z1: -123, id: 'wilds' },
+  // The Stillstone socket puzzle: its boulder sits on the overlook, so the socket and its chest go there too
+  { x0: 5, x1: 17.6, z0: 25, z1: 40, id: 'overlook' },
 ];
 
 /** Which region a design-map point belongs to (always returns one, nearest if outside all). */

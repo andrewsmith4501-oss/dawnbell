@@ -357,7 +357,7 @@ export const SIDE_QUESTS: Record<SideQuestId, SideQuestDef> = {
     region: 'Brackenford Keep',
     targetCount: 3,
     summary:
-      'Mira is preparing a warm Brackenford Stew for returning travelers. Forage 3 Wild Apples (or cook Hearty Skewers) and bring them to Mira at Brackenford Keep.',
+      'Mira is preparing a warm Brackenford Stew for returning travelers. Forage 3 Wild Apples (apple groves grow beside the roads, and peddlers sell them) or cook Hearty Skewers, and bring them to Mira at Brackenford Keep.',
     objectiveLabel: 'Wild Apples / Meals brought to Mira',
     rewardText: '+2 Hearty Skewers · +40 Marks · +10 Arrows',
     x: 24.4,
