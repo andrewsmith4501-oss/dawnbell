@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { designRegion, POCKET_X, regionScale, regionToWorld, type RegionDef } from './layout';
 import type { SolidCollider } from './collision';
+import { designTerrainHeight, getTerrainHeight } from './math';
 
 /** The region a design point belongs to, or null for pocket rooms (which never move). */
 function regionAt(x: number, z: number): RegionDef | null {
@@ -15,6 +16,16 @@ function mv(r: RegionDef | null, x: number, z: number): { x: number; z: number }
 }
 
 const _m = new THREE.Matrix4();
+
+/** How much the ground rises or falls between a design spot and where it lands in the world.
+ *  Near a region's edge the land blends into the wild terrain, so the ground there is not the
+ *  design height: things built on it (chests, fences, rocks) move up or down with it instead
+ *  of ending up half buried or floating. */
+function groundDelta(r: RegionDef | null, dx: number, dz: number, w: { x: number; z: number }): number {
+  if (!r) return 0;
+  const d = getTerrainHeight(w.x, w.z) - designTerrainHeight(dx, dz);
+  return Math.abs(d) < 0.02 ? 0 : Math.max(-4, Math.min(4, d));
+}
 
 export interface RelocateReport {
   /** Design positions that sat outside every region (moved with the nearest one) */
@@ -34,7 +45,9 @@ export function relocateNode(o: THREE.Object3D, skip: Set<THREE.Object3D>, rep: 
     for (let i = 0; i < o.count; i++) {
       o.getMatrixAt(i, _m);
       const e = _m.elements;
-      const w = mv(regionAt(e[12], e[14]), e[12], e[14]);
+      const r = regionAt(e[12], e[14]);
+      const w = mv(r, e[12], e[14]);
+      e[13] += groundDelta(r, e[12], e[14], w);
       e[12] = w.x;
       e[14] = w.z;
       o.setMatrixAt(i, _m);
@@ -54,6 +67,7 @@ export function relocateNode(o: THREE.Object3D, skip: Set<THREE.Object3D>, rep: 
   const reg = regionAt(o.position.x, o.position.z);
   if (reg && o.userData.stretchZ) o.scale.z *= regionScale(reg);
   const w = mv(reg, o.position.x, o.position.z);
+  o.position.y += groundDelta(reg, o.position.x, o.position.z, w);
   o.position.x = w.x;
   o.position.z = w.z;
 }
@@ -82,6 +96,8 @@ export function relocateRecord(item: Pt, seen: Set<unknown>, rep: RelocateReport
   noteStray(rep, what, px, pz);
   const r = regionAt(px, pz);
   if (!r) return;
+  const dy = groundDelta(r, px, pz, mv(r, px, pz));
+  if (dy && typeof item.y === 'number') item.y = (item.y as number) + dy;
   for (const [a, b] of PAIRS) {
     if (typeof item[a] === 'number' && typeof item[b] === 'number') {
       const w = mv(r, item[a] as number, item[b] as number);
@@ -93,6 +109,9 @@ export function relocateRecord(item: Pt, seen: Set<unknown>, rep: RelocateReport
   if (col && typeof col === 'object' && !seen.has(col)) {
     seen.add(col);
     const w = mv(r, col.x, col.z);
+    const cy = groundDelta(r, col.x, col.z, w);
+    col.minY += cy;
+    col.maxY += cy;
     col.x = w.x;
     col.z = w.z;
   }
@@ -106,6 +125,9 @@ export function relocateColliders(cols: SolidCollider[], seen: Set<unknown>, rep
     const reg = regionAt(c.x, c.z);
     if (reg && c.id.startsWith('fence_')) c.halfZ = (c.halfZ - 0.12) * regionScale(reg) + 0.12;
     const w = mv(reg, c.x, c.z);
+    const cy = groundDelta(reg, c.x, c.z, w);
+    c.minY += cy;
+    c.maxY += cy;
     c.x = w.x;
     c.z = w.z;
   }

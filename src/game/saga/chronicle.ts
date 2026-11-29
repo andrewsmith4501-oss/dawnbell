@@ -254,7 +254,8 @@ export function setupChronicle(saga: SagaSystem): void {
   saga.onUpdate(() => {
     if (F.met_town) return;
     const p = host.player();
-    if (Math.hypot(p.x - 26, p.z - 22) < 16) {
+    // only once Wren is actually at the gate guard (the old circle reached into the starting overlook)
+    if (Math.hypot(p.x - 36.2, p.z - 18.8) < 10) {
       F.met_town = true;
       host.say([L('Pip', 'Chimney smoke! That must be Brackenford.'), L('Pip', 'Those guards look grumpy, though. And look at all the royal banners...')]);
       host.save();

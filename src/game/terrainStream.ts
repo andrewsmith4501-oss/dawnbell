@@ -4,7 +4,7 @@
 // coarse 256 m tiles. Each piece has a skirt hanging below its edges so different levels of
 // detail never show gaps. Pieces are built a few per frame inside a small time budget.
 import * as THREE from 'three';
-import { WATER_Y, clamp, fbm2, valueNoise2, sampleWorldPoint, type WorldPoint, type BiomeId } from './math';
+import { WATER_Y, clamp, fbm2, valueNoise2, sampleWorldPoint, setGroundGrid, type WorldPoint, type BiomeId } from './math';
 import type { MaterialLibrary } from './voxelBuilder';
 
 export const TILE = 256;
@@ -19,8 +19,10 @@ export interface StreamSettings {
 }
 
 export const STREAM_TIERS: Record<'low' | 'medium' | 'high', StreamSettings> = {
-  low: { nearSegs: 18, farRadius: 760 },
-  medium: { nearSegs: 22, farRadius: 1000 },
+  // Every tier uses the same near grid: things standing on the ground (Wren, props, chests) are
+  // placed on the triangles as drawn, so a coarser grid on Fast would leave them floating or buried
+  low: { nearSegs: 26, farRadius: 760 },
+  medium: { nearSegs: 26, farRadius: 1000 },
   high: { nearSegs: 26, farRadius: 1350 },
 };
 
@@ -231,6 +233,7 @@ export class TerrainStreamer {
 
   constructor(mats: MaterialLibrary, settings: StreamSettings) {
     this.settings = settings;
+    setGroundGrid(CHUNK / settings.nearSegs);
     this.group.name = 'terrain-stream';
     // No pixel pattern texture: colour detail comes from soft procedural noise in the shader
     void mats;
@@ -288,6 +291,7 @@ export class TerrainStreamer {
       this.near.clear();
     }
     this.settings = s;
+    setGroundGrid(CHUNK / s.nearSegs);
   }
 
   private disposePiece(p: Piece): void {

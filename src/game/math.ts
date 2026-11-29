@@ -977,7 +977,54 @@ function regionWeight(reg: RegionDef, x: number, z: number): number {
   return w * smoothstep(-0.3, 0, best - self);
 }
 
+/* Ground height as it is DRAWN. The streamed ground is a grid of flat triangles, so in hollows
+   and on ridges it sits a little above or below the smooth height function. Everything that
+   stands on the ground (Wren, the stag, foes, props, grass) asks this function, so it returns
+   the height of the triangle under the point instead, from a cache of the grid's corner heights.
+   That keeps feet on the visible surface instead of sinking into it. */
+let groundStep = 0;
+const groundCache = new Map<number, number>();
+
+/** Called by the terrain streamer: size of one cell of the near ground grid (0 = smooth). */
+export function setGroundGrid(step: number): void {
+  if (step === groundStep) return;
+  groundStep = step;
+  groundCache.clear();
+}
+
+function gridCorner(i: number, j: number): number {
+  const key = (i + 8192) * 16384 + (j + 8192);
+  let h = groundCache.get(key);
+  if (h === undefined) {
+    if (groundCache.size > 250000) groundCache.clear();
+    h = smoothTerrainHeight(i * groundStep, j * groundStep);
+    groundCache.set(key, h);
+  }
+  return h;
+}
+
 export function getTerrainHeight(x: number, z: number): number {
+  if (x > POCKET_X) return pocketFloorFn ? pocketFloorFn(x, z) : 0;
+  if (groundStep <= 0) return smoothTerrainHeight(x, z);
+  const gx = x / groundStep;
+  const gz = z / groundStep;
+  const i = Math.floor(gx);
+  const j = Math.floor(gz);
+  const u = gx - i;
+  const v = gz - j;
+  // same split as the ground mesh: triangles (a, c, b) and (b, c, d), diagonal b-c
+  const hb = gridCorner(i + 1, j);
+  const hc = gridCorner(i, j + 1);
+  if (u + v <= 1) {
+    const ha = gridCorner(i, j);
+    return ha + u * (hb - ha) + v * (hc - ha);
+  }
+  const hd = gridCorner(i + 1, j + 1);
+  return hd + (1 - u) * (hc - hd) + (1 - v) * (hb - hd);
+}
+
+/** The smooth height function the ground grid is sampled from. */
+export function smoothTerrainHeight(x: number, z: number): number {
   if (x > POCKET_X) return pocketFloorFn ? pocketFloorFn(x, z) : 0;
   const reg = worldRegion(x, z);
   if (reg) {

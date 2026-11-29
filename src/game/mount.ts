@@ -35,6 +35,13 @@ export class Hearthstag {
   private wanderYaw = 0;
   private graze = 0;
   private bump = 0;
+  private pitch = 0;
+  /** How far the model is raised off its root to keep hooves out of rising ground */
+  lift = 0;
+  /** Body pitch from the slope (the rider leans with it) */
+  get slopePitch(): number {
+    return this.pitch;
+  }
   homeX: number;
   homeZ: number;
 
@@ -184,7 +191,19 @@ export class Hearthstag {
     this.body.rotation.x = (gallop ? Math.sin(this.phase * 2) * 0.05 : 0) + grazeDip * 0.35 + this.bump;
     this.tail.rotation.x = 0.3 + Math.sin(time * 4) * 0.15 + sp * 0.03;
     this.bump *= 0.9;
-    this.root.position.set(this.x, this.y, this.z);
-    this.root.rotation.y = this.yaw;
+    // follow the slope: pitch with the ground between fore and hind hooves, and lift so that no
+    // hoof sinks where the ground rises to the side
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const hf = getTerrainHeight(this.x + fx * 0.62, this.z + fz * 0.62);
+    const hb = getTerrainHeight(this.x - fx * 0.64, this.z - fz * 0.64);
+    const hl = getTerrainHeight(this.x + fz * 0.21, this.z - fx * 0.21);
+    const hr = getTerrainHeight(this.x - fz * 0.21, this.z + fx * 0.21);
+    const onGround = this.grounded;
+    const wantPitch = onGround ? Math.max(-0.45, Math.min(0.45, Math.atan2(hb - hf, 1.26))) : this.pitch * 0.9;
+    this.pitch += (wantPitch - this.pitch) * Math.min(1, dt * 10);
+    const wantLift = onGround ? Math.max(0, Math.min(0.3, Math.max(hl, hr, (hf + hb) / 2) - this.y)) : 0;
+    this.lift += (wantLift - this.lift) * Math.min(1, dt * 10);
+    this.root.position.set(this.x, this.y + this.lift, this.z);
+    this.root.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
   }
 }

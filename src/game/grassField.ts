@@ -101,6 +101,16 @@ export class GrassField {
   private shown = '';
   private pending = true;
   private uR = { value: 30 };
+  /** Wren and the stag part the grass as they walk (xyz + on/off) */
+  private uPushA = { value: new THREE.Vector4(0, -999, 0, 0) };
+  private uPushB = { value: new THREE.Vector4(0, -999, 0, 0) };
+
+  /** Where Wren (a) and the stag (b) stand, so the blades bend away instead of hiding their legs. */
+  setPushers(ax: number, ay: number, az: number, b: { x: number; y: number; z: number } | null): void {
+    this.uPushA.value.set(ax, ay, az, 1);
+    if (b) this.uPushB.value.set(b.x, b.y, b.z, 1.6);
+    else this.uPushB.value.set(0, -999, 0, 0);
+  }
 
   constructor(
     private settings: GrassFieldSettings,
@@ -111,8 +121,10 @@ export class GrassField {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = uTime;
       shader.uniforms.uR = this.uR;
+      shader.uniforms.uPushA = this.uPushA;
+      shader.uniforms.uPushB = this.uPushB;
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uR;')
+        .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uR;\nuniform vec4 uPushA;\nuniform vec4 uPushB;\nfloat grassPush( vec4 P, vec3 gp, out vec2 dir ) {\n  vec2 off = gp.xz - P.xz;\n  float d = length( off );\n  dir = off / max( d, 0.001 );\n  return P.w > 0.0 ? ( 1.0 - smoothstep( 0.2 * P.w, 0.95 * P.w, d ) ) * step( abs( gp.y - P.y ), 1.8 ) : 0.0;\n}')
         .replace(
           '#include <project_vertex>',
           `vec4 mvPosition = vec4( transformed, 1.0 );
@@ -129,6 +141,13 @@ export class GrassField {
              float bend = ( 0.05 + 0.24 * gust ) * tip * tip;
              mvPosition.xz += wind * bend + vec2( sin( uTime * 3.7 + gp.x * 2.1 ), cos( uTime * 3.1 + gp.z * 1.7 ) ) * 0.02 * tip;
              mvPosition.y -= bend * 0.35;
+             // part around feet and hooves: lean the blades out and press them down
+             vec2 dA; vec2 dB;
+             float pA = grassPush( uPushA, gp, dA );
+             float pB = grassPush( uPushB, gp, dB );
+             float hy = mvPosition.y - gp.y;
+             mvPosition.y = gp.y + hy * ( 1.0 - 0.7 * max( pA, pB ) );
+             mvPosition.xz += ( dA * pA + dB * pB ) * 0.42 * tip;
            #endif
            mvPosition = modelViewMatrix * mvPosition;
            gl_Position = projectionMatrix * mvPosition;`,
