@@ -198,6 +198,12 @@ export class GameHud {
   private slowMoBadgeEl!: HTMLElement;
   private runeButtons = new Map<RuneId, HTMLButtonElement>();
   private runeCastHintEl!: HTMLElement;
+  private compassEl!: HTMLElement;
+  private compassCanvas!: HTMLCanvasElement;
+  private compassCtx!: CanvasRenderingContext2D;
+  private compassQuest: { x: number; z: number; name: string } | null = null;
+  private compassShrinesLit: string[] = [];
+  private compassIndoors = false;
   private minimapCanvas!: HTMLCanvasElement;
   private minimapCtx!: CanvasRenderingContext2D;
   private terrainMapCache!: HTMLCanvasElement;
@@ -389,6 +395,11 @@ export class GameHud {
             <span id="hud-quest-chapter" class="quest-tracker-chapter">CH I · THE WARDEN'S TRIAL</span>
             <span id="hud-quest-goal" class="quest-tracker-goal">▸ Speak with Elder Aldous in Brackenford</span>
           </div>
+        </div>
+
+        <!-- Top-Center: Compass bar (heading + quest star) -->
+        <div id="hud-compass" class="hud-compass" aria-hidden="true">
+          <canvas id="hud-compass-canvas"></canvas>
         </div>
 
         <!-- Top-Center: Transient Region Banner & Toast -->
@@ -629,6 +640,9 @@ export class GameHud {
     this.slowMoBadgeEl = this.root.querySelector('#hud-slowmo')!;
     this.runeCastHintEl = this.root.querySelector('#hud-rune-cast')!;
     this.minimapCanvas = this.root.querySelector('#minimap-canvas')!;
+    this.compassEl = this.root.querySelector('#hud-compass')!;
+    this.compassCanvas = this.root.querySelector('#hud-compass-canvas')!;
+    this.compassCtx = this.compassCanvas.getContext('2d')!;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
     this.fullMapModal = this.root.querySelector('#map-modal')!;
     this.tabMapBtn = this.root.querySelector('#tab-map')!;
@@ -1343,6 +1357,167 @@ export class GameHud {
     );
   }
 
+  /**
+   * The compass bar across the top: which way the camera (and so Wren's run) is heading, with the
+   * current objective as a gold star and nearby towns and unwoken Bell Shrines as small marks.
+   * Called every frame by the engine so it turns smoothly; the markers come from the last render().
+   */
+  updateCompass(camYaw: number, px: number, pz: number): void {
+    if (this.compassEl.hidden) return;
+    const cv = this.compassCanvas;
+    const cssW = cv.clientWidth;
+    const cssH = cv.clientHeight;
+    if (!cssW || !cssH) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const bw = Math.round(cssW * dpr);
+    const bh = Math.round(cssH * dpr);
+    if (cv.width !== bw || cv.height !== bh) {
+      cv.width = bw;
+      cv.height = bh;
+    }
+    const ctx = this.compassCtx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const TAU = Math.PI * 2;
+    const wrap = (a: number): number => {
+      a %= TAU;
+      if (a > Math.PI) a -= TAU;
+      if (a < -Math.PI) a += TAU;
+      return a;
+    };
+    // Bearing clockwise from North (-Z), East is +X
+    const heading = wrap(Math.PI - camYaw);
+    const SPAN = Math.PI * 0.55; // half the arc shown, ~100 degrees each side
+    const cx = cssW / 2;
+    const pxPerRad = cssW / 2 / SPAN;
+    const barTop = 2;
+    const barH = cssH - 4;
+    const midY = barTop + barH / 2;
+    const toX = (bearing: number): number => cx + wrap(bearing - heading) * pxPerRad;
+
+    // Cardinal letters and ticks every 15 degrees
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const NAMES: Record<number, string> = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
+    for (let d = 0; d < 360; d += 15) {
+      const rel = wrap((d * Math.PI) / 180 - heading);
+      if (Math.abs(rel) > SPAN) continue;
+      const x = cx + rel * pxPerRad;
+      const fade = 1 - Math.pow(Math.abs(rel) / SPAN, 3);
+      const label = NAMES[d];
+      if (label) {
+        const major = d % 90 === 0;
+        ctx.font = `700 ${major ? 15 : 11.5}px "Pixelify Sans", ui-monospace, monospace`;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = `rgba(14, 10, 6, ${0.85 * fade})`;
+        ctx.strokeText(label, x, midY + 1);
+        ctx.fillStyle = d === 0 ? `rgba(255, 112, 92, ${fade})` : major ? `rgba(255, 244, 214, ${fade})` : `rgba(232, 214, 170, ${fade})`;
+        ctx.fillText(label, x, midY + 1);
+      } else {
+        ctx.strokeStyle = `rgba(240, 220, 170, ${0.7 * fade})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(x, midY - 4);
+        ctx.lineTo(x, midY + 4);
+        ctx.stroke();
+      }
+    }
+
+    // Nearby places: towns and villages as small squares, unwoken Bell Shrines as diamonds
+    if (!this.compassIndoors) {
+      for (const lm of LANDMARKS) {
+        const town = lm.kind === 'city' || lm.kind === 'village';
+        const shrine = lm.kind === 'shrine' && !this.compassShrinesLit.includes(lm.id);
+        if (!town && !shrine) continue;
+        if (lm.id.startsWith('farm_')) continue;
+        const dx = lm.x - px;
+        const dz = lm.z - pz;
+        const dist = Math.hypot(dx, dz);
+        if (dist > (town ? 650 : 450) || dist < lm.radius * 0.6) continue;
+        const rel = wrap(Math.atan2(dx, -dz) - heading);
+        if (Math.abs(rel) > SPAN * 0.96) continue;
+        const x = cx + rel * pxPerRad;
+        const y = barTop + barH - 3;
+        ctx.fillStyle = lm.accent;
+        ctx.strokeStyle = '#14100c';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        if (shrine) {
+          ctx.moveTo(x, y - 4);
+          ctx.lineTo(x + 4, y);
+          ctx.lineTo(x, y + 4);
+          ctx.lineTo(x - 4, y);
+          ctx.closePath();
+        } else ctx.rect(x - 3, y - 3, 6, 6);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // The objective's gold star, pinned to the edge with an arrow when it is behind
+    const q = this.compassQuest;
+    if (q) {
+      const dx = q.x - px;
+      const dz = q.z - pz;
+      const dist = Math.hypot(dx, dz);
+      const rel = dist < 1 ? 0 : wrap(Math.atan2(dx, -dz) - heading);
+      const R = 8.5;
+      const edgePx = cssW / 2 - 22;
+      const rawX = cx + rel * pxPerRad;
+      const off = Math.abs(rawX - cx) > edgePx;
+      const x = Math.max(cx - edgePx, Math.min(cx + edgePx, rawX));
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * TAU - Math.PI / 2;
+        const r = i % 2 === 0 ? R : R * 0.45;
+        ctx.lineTo(x + Math.cos(a) * r, midY + Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#ffd84a';
+      ctx.fill();
+      ctx.strokeStyle = '#14100c';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      const dir = rel > 0 ? 1 : -1;
+      if (off) {
+        const ax = x + dir * (R + 2);
+        ctx.beginPath();
+        ctx.moveTo(ax + dir * 7, midY);
+        ctx.lineTo(ax, midY - 5.5);
+        ctx.lineTo(ax, midY + 5.5);
+        ctx.closePath();
+        ctx.fillStyle = '#ffd84a';
+        ctx.fill();
+        ctx.stroke();
+      }
+      // Distance beside the star, on the side facing the middle of the bar
+      const label = dist >= 1000 ? `${(dist / 1000).toFixed(1)} km` : `${Math.max(10, Math.round(dist / 10) * 10)} m`;
+      ctx.font = '700 11px "Pixelify Sans", ui-monospace, monospace';
+      const inward = off ? -dir : x > cx ? -1 : 1;
+      ctx.textAlign = inward > 0 ? 'left' : 'right';
+      const lx = x + inward * (R + 4);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(14, 10, 6, 0.95)';
+      ctx.strokeText(label, lx, midY + 1);
+      ctx.fillStyle = '#ffe9a0';
+      ctx.fillText(label, lx, midY + 1);
+      ctx.textAlign = 'center';
+    }
+
+    // Centre notch: where the camera is looking
+    ctx.fillStyle = '#f0c65a';
+    ctx.strokeStyle = '#14100c';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 5, barTop - 1);
+    ctx.lineTo(cx + 5, barTop - 1);
+    ctx.lineTo(cx, barTop + 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
   render(s: HudSnapshot): void {
     this.currentKeybinds = s.keybinds;
     this.refreshKeybindLabels();
@@ -1408,6 +1583,10 @@ export class GameHud {
       ? 'ETERNAL DAWN RESTORED'
       : `CH ${s.chapterRoman} · ${s.chapterTitle.toUpperCase()}`;
     const qt = s.questTarget;
+    this.compassQuest = qt && !s.indoors ? { x: qt.x, z: qt.z, name: qt.name } : null;
+    this.compassShrinesLit = s.shrinesActivated;
+    this.compassIndoors = Boolean(s.indoors);
+    this.compassEl.hidden = !isPlaying || s.mapOpen || Boolean(s.dialogue);
     this.questGoalEl.textContent = qt && qt.dist > 30 ? `▸ ${s.activeObjective} · ${qt.name}, ${qt.dist >= 1000 ? (qt.dist / 1000).toFixed(1) + ' km' : Math.round(qt.dist / 10) * 10 + ' m'}` : `▸ ${s.activeObjective}`;
 
     // Dawn Lamp Button (unlocked in Chapter III)
