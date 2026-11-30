@@ -1,7 +1,8 @@
 // Chapter One: The Warden's Trial. Brackenford, its people, the three tokens and the Hall.
 import * as THREE from 'three';
 import { addVoxelBox, buildCottage } from '../voxelBuilder';
-import { designTerrainHeight as getTerrainHeight } from '../math';
+import { designTerrainHeight as getTerrainHeight, getTerrainHeight as worldGround } from '../math';
+import { toWorld } from '../layout';
 import type { SolidCollider } from '../collision';
 import { L, type SagaSystem } from './saga';
 import { LOOKS } from './people';
@@ -609,15 +610,51 @@ export function setupChapterOne(saga: SagaSystem): void {
     [55, -4.5],
     [42, -19],
   ];
+  // Iron ore nodes: a tall dark boulder with glowing rust-orange veins and a floating amber
+  // marker while Odo's job is open, so they read as ore and not as the canyon's loose rubble.
+  const oreRock = m.getMat('#5a4038', { bump: 'stone', pattern: 'stone' });
+  const oreRockHi = m.getMat('#6e4e40', { bump: 'stone' });
+  const oreVein = m.getMat('#e0782e', { metalness: 0.55, roughness: 0.35, emissive: '#ff6a1a', emissiveIntensity: 0.9 });
+  const oreMarkMat = m.getMat('#ffc04a', { emissive: '#ffb030', emissiveIntensity: 1.1, roughness: 0.4 });
   oreSpots.forEach(([x, z], i) => {
     const y = getTerrainHeight(x, z);
     const g = new THREE.Group();
-    addVoxelBox(g, 1.6, 1.1, 1.4, m.getMat('#6a6468', { bump: 'stone', pattern: 'stone' }), 0, 0.5, 0);
-    addVoxelBox(g, 1.1, 0.6, 1.0, m.getMat('#7a7478', { bump: 'stone' }), 0.2, 1.2, -0.1);
-    addVoxelBox(g, 0.4, 0.3, 0.35, m.getMat('#c8642a', { metalness: 0.5, roughness: 0.4 }), 0.5, 0.9, 0.55, false);
-    addVoxelBox(g, 0.3, 0.25, 0.3, m.getMat('#d87a3a', { metalness: 0.5, roughness: 0.4 }), -0.4, 1.3, 0.3, false);
+    // The boulder reaches well below its origin so it stays seated on sloping ground
+    addVoxelBox(g, 2.0, 1.9, 1.7, oreRock, 0, 0.45, 0);
+    addVoxelBox(g, 1.5, 0.9, 1.25, oreRockHi, 0.15, 1.75, -0.05);
+    addVoxelBox(g, 0.8, 0.6, 0.75, oreRock, -0.2, 2.45, 0.1);
+    const veins: Array<[number, number, number, number, number, number]> = [
+      [0.8, 0.22, 0.2, 0.4, 0.95, 0.82],
+      [0.22, 0.6, 0.2, -0.55, 1.05, 0.82],
+      [0.5, 0.5, 0.3, -0.1, 0.55, 0.85],
+      [0.2, 0.7, 0.6, 1.05, 0.8, 0.1],
+      [0.2, 0.3, 0.8, 1.05, 1.15, -0.3],
+      [0.2, 0.55, 0.55, -1.05, 0.7, -0.2],
+      [0.6, 0.2, 0.2, 0.3, 1.9, 0.6],
+      [0.35, 0.3, 0.3, -0.25, 2.3, -0.35],
+      [0.6, 0.5, 0.2, 0.1, 1.0, -0.9],
+    ];
+    for (const [w, h, d, vx, vy, vz] of veins) addVoxelBox(g, w, h, d, oreVein, vx, vy, vz, false);
+    const mark = new THREE.Mesh(new THREE.OctahedronGeometry(0.32), oreMarkMat);
+    mark.scale.y = 1.5;
+    mark.position.y = 3.4;
+    g.add(mark);
     g.position.set(x, y - 0.1, z);
     g.rotation.y = i * 1.7;
+    // Sit the boulder on the ground as it is drawn in the wide world (its lowest corner)
+    const w0 = toWorld(x, z);
+    saga.onUpdate(() => {
+      if (!g.visible) return;
+      let low = Infinity;
+      for (const [ox, oz] of [[0, 0], [0.9, 0.8], [-0.9, 0.8], [0.9, -0.8], [-0.9, -0.8]]) low = Math.min(low, worldGround(w0.x + ox, w0.z + oz));
+      g.position.y = low - 0.05;
+      mark.visible = Boolean(F.odo_asked && !F.craft);
+      if (mark.visible) {
+        const t = performance.now() / 1000;
+        mark.rotation.y = t * 1.6;
+        mark.position.y = 3.4 + Math.sin(t * 2.2 + i) * 0.18;
+      }
+    });
     const key = `ore_${i}`;
     saga.addProp(g, () => !F[key]);
     saga.addSpot({
