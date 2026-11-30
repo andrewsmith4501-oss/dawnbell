@@ -58,6 +58,7 @@ function boot(): void {
   engine = eng;
   if (new URLSearchParams(window.location.search).has('debug')) (window as unknown as { __db: unknown }).__db = eng;
   eng.setPadMenuHandler((ev) => hud.handleGamepadMenu(ev));
+  eng.setCompassHandler((yaw, x, z) => hud.updateCompass(yaw, x, z));
 
   // Support ?autostart=1 (& optional ?chapter=2|3) for instant unobstructed gameplay boot
   const params = new URLSearchParams(window.location.search);

@@ -482,6 +482,7 @@ export class DawnbellEngine {
   private frameId = 0;
   private lastTime = 0;
   private hudEmitAccum = 0;
+  private compassHandler: ((yaw: number, x: number, z: number) => void) | null = null;
   private readonly onResizeBound = () => this.handleResize();
 
   constructor(mountEl: HTMLElement, onHudUpdate: (snap: HudSnapshot) => void) {
@@ -563,6 +564,11 @@ export class DawnbellEngine {
 
   setPadMenuHandler(fn: (ev: PadMenuEvent) => void): void {
     this.padMenuHandler = fn;
+  }
+
+  /** Called every frame while playing with the camera heading, so the HUD compass turns smoothly. */
+  setCompassHandler(fn: (yaw: number, x: number, z: number) => void): void {
+    this.compassHandler = fn;
   }
 
   private saveProgress(): void {
@@ -2149,6 +2155,8 @@ export class DawnbellEngine {
       this.currentRegion = reg;
       this.regionBannerTimer = 3.0;
     }
+
+    this.compassHandler?.(this.camYaw, this.px, this.pz);
 
     this.hudEmitAccum += realDt;
     if (this.hudEmitAccum >= 0.05) {
